@@ -1,0 +1,20 @@
+{
+  "name": "peter-griffin",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Text-to-speech video generator: Spring Boot API + React frontend + Coqui TTS service",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "setup": "npm --prefix frontend install",
+    "dev": "npm --prefix frontend run dev",
+    "build": "npm --prefix frontend run build",
+    "check": "node scripts/check.mjs",
+    "doctor": "node scripts/doctor.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "migrate": "node scripts/migrate.mjs",
+    "deploy": "node scripts/deploy.mjs",
+    "rollback": "node scripts/rollback.mjs"
+  }
+}

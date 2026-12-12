@@ -1,1 +1,35 @@
+# Secrets
 .env
+.env.*
+!.env.example
+
+# Node
+node_modules/
+frontend/dist/
+npm-debug.log*
+
+# Java / Gradle
+backend/backend/build/
+backend/backend/.gradle/
+*.class
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.tts_cache/
+
+# Generated runtime artifacts
+voice_storage/
+output/
+voice_service/output.wav
+backend/backend/src/main/python/audio.wav
+backend/backend/src/main/python/segment_*.wav
+
+# Deploy state
+.deploy/
+
+# OS / editor
+.DS_Store
+Thumbs.db

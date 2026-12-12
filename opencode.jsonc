@@ -1,0 +1,16 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+
+  // Project-specific guardrails. Global defaults live in ~/.config/opencode.
+  "permissions": [
+    // Never hand-edit build output or generated audio.
+    { "action": "edit", "resource": "frontend/dist/**", "effect": "deny" },
+    { "action": "edit", "resource": "backend/backend/build/**", "effect": "deny" },
+    { "action": "edit", "resource": "voice_storage/**", "effect": "deny" },
+    { "action": "edit", "resource": "**/node_modules/**", "effect": "deny" },
+
+    // Volume deletion also deletes the recorded audio; require a human.
+    { "action": "shell", "resource": "docker compose down -v *", "effect": "deny" },
+    { "action": "shell", "resource": "docker volume rm *", "effect": "deny" }
+  ]
+}

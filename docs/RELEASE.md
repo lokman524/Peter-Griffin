@@ -1,0 +1,51 @@
+# Release
+
+## Targets
+
+| Component | Target | How |
+|---|---|---|
+| Backend (8080) | this machine / single Docker host | `docker compose up -d --build backend` |
+| TTS API (8000) | same host, needs CPU/RAM for XTTS v2 | `docker compose up -d --build tts-api` |
+| Frontend | static build, not deployed yet | `npm --prefix frontend run build` → `frontend/dist/` |
+
+No registry and no hosted environment yet. `npm run deploy` builds and restarts
+the local compose stack and records the commit in `.deploy/state.json`.
+
+## Preconditions
+
+- `npm run check` is green (or the skipped steps are named and accepted).
+- `.env` exists at the repo root with `OPENROUTER_TOKEN`.
+- Docker Desktop is running.
+- The git working tree is clean; the commit you deploy is the commit you tested.
+
+## Steps
+
+1. `npm run check`
+2. `npm run deploy`
+   - writes `.deploy/state.json` with the current commit
+   - rebuilds and restarts `backend` and `tts-api`
+   - waits for both ports, up to 5 minutes (the first TTS build downloads the model)
+
+## Verification
+
+- `GET http://localhost:8000/` returns `{"status": "healthy"}`
+- `docker compose ps` shows both services `running` (not restarting)
+- `POST http://localhost:8080/api/v1/reel/generate_reel` with a short prompt
+  returns a reel with non-empty `dialogues` and a `videoData.sequence`
+- `docker compose logs --tail=50 backend` has no `Connection refused` to `tts-api`
+- Frontend: `npm run dev`, submit text, confirm it renders
+
+## Rollback
+
+1. `npm run rollback -- --yes`
+   - requires a clean tree
+   - checks out the previously deployed commit in detached HEAD
+   - rebuilds and restarts the stack, then probes both ports
+2. Return to the branch with `git checkout -`.
+3. If the previous image is also bad, `docker compose down` and redeploy a known
+   good tag manually.
+
+## Notify
+
+Solo project: post the failed verification output in the session handoff, and
+note the failing commit in `docs/specs/<feature>/progress.md`.

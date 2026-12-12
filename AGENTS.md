@@ -1,0 +1,49 @@
+# Peter Griffin — TTS video generator
+
+Turns text (or an uploaded PDF) into Peter Griffin dialogue, per-line TTS audio,
+word-level subtitle timings, and a playable video reel.
+
+## Stack
+
+- `frontend/` — React 19 + Vite 6, **JavaScript (JSX)**, no TypeScript
+- `backend/backend/` — Spring Boot 3.4, Java **17** toolchain, Gradle 8.13 wrapper
+- `voice_service/` — FastAPI + Coqui XTTS v2, Python 3.11 (in Docker)
+- `compose.yaml` — wires `backend` (8080) + `tts-api` (8000); the frontend is not containerized
+
+## Commands
+
+- install: `npm run setup` (frontend deps only; Java/Python run in Docker or via local toolchains)
+- dev: `npm run dev` (Vite) — full stack: `docker compose up -d`
+- check: `npm run check` — frontend lint+build, backend `gradlew test`, python syntax
+- doctor: `npm run doctor` — repo consistency and toolchain checks
+- smoke: `npm run smoke` — probe 8080/8000 on a running stack
+- migrate: `npm run migrate` — **none**, this stack has no database
+- deploy: `npm run deploy` — `docker compose up -d --build` + health probe
+- rollback: `npm run rollback -- --yes` — redeploy the previous recorded commit
+- destructive: `docker compose down -v`, `git reset --hard`, `git clean`, deleting `voice_storage/`
+
+## Map
+
+- API routes: `backend/backend/src/main/java/org/petergriffin/backend/*/*Controller.java`
+- Reel pipeline: `reel/ReelService.java` → `dialogue/DialogueService.java` → `voice/VoiceService.java`
+- Word timings: `backend/backend/src/main/python/whisper_aligner.py`
+- TTS service: `voice_service/main.py`
+- UI: `frontend/src/components/`
+- Full map: `docs/PROJECT_MAP.md` (read before broad searching)
+
+## Rules
+
+- Follow the existing style: Spring constructor injection, `record`-like value
+  classes, React function components with co-located CSS.
+- Validate external input at the controller boundary; never log secrets.
+- Do not edit `.env*`, `voice_storage/` (generated audio), or build output.
+- Do not add a dependency without asking. No TypeScript migration, no state
+  library, no test framework swap unless the task says so.
+- Keep the compose port contract: backend `8080`, voice `8000`.
+- Never commit WAV/MP3 artifacts or model caches.
+
+## Verify before done
+
+- Run `npm run check` and report the real result.
+- If Java 17 or Docker is unavailable locally, say which step was skipped and
+  why instead of claiming a pass.

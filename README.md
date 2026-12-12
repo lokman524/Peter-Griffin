@@ -22,51 +22,49 @@ A full-stack application that converts text content into spoken dialogue with sy
 
 ### Prerequisites
 
-- Docker and Docker Compose
-- Java 17 or higher
-- Node.js 16+ and npm
+- Docker Desktop (for the backend + TTS services)
+- JDK 17 (only if you run the backend outside Docker)
+- Node.js 22+ and npm (frontend)
+- An `OPENROUTER_TOKEN` in a root `.env` (copy `.env.example`)
 
-### Installation
+### Run the stack
 
-1. Clone the repository:
-   ```bash
-   git clone https://github.com/yourusername/Peter-Griffin.git
-   cd Peter-Griffin
-   ```
+```bash
+cp .env.example .env        # then fill in OPENROUTER_TOKEN
+docker compose up -d        # backend on :8080, TTS API on :8000
 
-2. Start the application with Docker Compose:
-   ```bash
-   docker-compose up -d
-   ```
+npm run setup               # frontend deps
+npm run dev                 # frontend on :5173
+```
 
-3. The application will be available at `http://localhost:3000`
+### Verify
+
+```bash
+npm run doctor   # repo/toolchain consistency
+npm run check    # frontend lint+build, backend tests, python syntax
+npm run smoke    # probe the running stack
+```
 
 ### Development
 
-#### Backend
-
-The backend is a Spring Boot application located in the `backend` directory.
+#### Backend (`backend/backend`)
 
 ```bash
 cd backend/backend
 ./gradlew bootRun
 ```
 
-#### Frontend
-
-The frontend is a React application in the `frontend` directory.
+#### Frontend (`frontend`)
 
 ```bash
-cd frontend
-npm install
 npm run dev
 ```
 
 ## API Endpoints
 
-- `GET /` - Health check endpoint
-- `POST /api/process` - Process text and generate video
-- `GET /api/status/{id}` - Check status of video generation
+- `GET /` (backend) - health check only if a mapping exists; TTS service root returns status
+- `POST /api/v1/reel/generate_reel` - generate dialogues + audio + word timings for a prompt
+- `GET http://localhost:8000/?text=...` - synthesize a single line to WAV
 
 ## Project Structure
 
@@ -88,8 +86,15 @@ npm run dev
 │       ├── components/     # React components
 │       ├── App.jsx         # Main App component
 │       └── main.jsx        # Entry point
+├── voice_service/          # FastAPI + Coqui XTTS v2 (tts-api)
+├── scripts/                # check / doctor / smoke / deploy / rollback
+├── docs/                   # PROJECT_MAP, RELEASE, specs/<feature> artifacts
+├── AGENTS.md               # agent contract: commands, conventions, rules
 └── compose.yaml            # Docker Compose configuration
 ```
+
+See `docs/PROJECT_MAP.md` for the request flow and `AGENTS.md` for the
+verification commands the coding agents use.
 
 ## Contributing
 
