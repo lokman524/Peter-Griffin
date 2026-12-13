@@ -30,6 +30,9 @@ backend/backend/src/main/python/segment_*.wav
 # Deploy state
 .deploy/
 
+# Local-only CI workflow (kept on disk, not pushed)
+.github/workflows/
+
 # OS / editor
 .DS_Store
 Thumbs.db
