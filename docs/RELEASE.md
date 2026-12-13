@@ -13,7 +13,8 @@ the local compose stack and records the commit in `.deploy/state.json`.
 
 ## Preconditions
 
-- `npm run check` is green (or the skipped steps are named and accepted).
+- `npm run check` is green (or the skipped steps are named and accepted) and the
+  CI run for the pushed commit is green (`check` + `docker` jobs).
 - `.env` exists at the repo root with `OPENROUTER_TOKEN`.
 - Docker Desktop is running.
 - The git working tree is clean; the commit you deploy is the commit you tested.

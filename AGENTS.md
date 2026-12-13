@@ -14,7 +14,9 @@ word-level subtitle timings, and a playable video reel.
 
 - install: `npm run setup` (frontend deps only; Java/Python run in Docker or via local toolchains)
 - dev: `npm run dev` (Vite) — full stack: `docker compose up -d`
-- check: `npm run check` — frontend lint+build, backend `gradlew test`, python syntax
+- check: `npm run check` — frontend lint+build (Linux-safe), backend tests (fails if 0
+  execute), python syntax incl. `whisper_aligner.py`
+- ci: push any branch — `.github/workflows/ci.yml` runs `check` + `docker`
 - doctor: `npm run doctor` — repo consistency and toolchain checks
 - smoke: `npm run smoke` — probe 8080/8000 on a running stack
 - migrate: `npm run migrate` — **none**, this stack has no database

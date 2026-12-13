@@ -65,7 +65,7 @@ No database. In-memory/on-disk only:
 | `npm run setup` | install frontend dependencies |
 | `npm run dev` | Vite dev server |
 | `docker compose up -d` | backend + TTS API |
-| `npm run check` | frontend lint + build, backend tests, python syntax |
+| `npm run check` | frontend lint+build (Linux-safe), backend tests (fails if 0 execute), python syntax incl. `whisper_aligner.py` |
 | `npm run doctor` | consistency and toolchain checks |
 | `npm run smoke` | probe ports 8080 and 8000 |
 | `npm run deploy` | rebuild and restart the compose stack, then probe |
@@ -91,8 +91,18 @@ No database. In-memory/on-disk only:
 
 - **Java 8 is the default `java` on this machine.** The build needs JDK 17
   (`build.gradle` toolchain). Set `JAVA_HOME` to a 17 JDK before running Gradle.
-- **Docker is not on PATH** here, so compose-based commands and the smoke test
-  will fail until Docker Desktop is installed/running.
+- **Docker Desktop is installed**, but older shells may still not have `docker` on
+  PATH: prepend its directory for the current shell,
+  `$env:Path = "$env:LOCALAPPDATA\Programs\DockerDesktop\resources\bin;$env:Path"`;
+  restarting the shell is the permanent fix. Do not call `docker.exe` by full path —
+  that breaks `docker-credential-desktop` lookups, which live on PATH too.
+- **Backend tests need `useJUnitPlatform()`** on the `test` task in
+  `backend/backend/build.gradle`; `npm run check` fails when zero tests execute.
+- **CI runs on every branch** (`.github/workflows/ci.yml` → `check` + `docker`), so
+  only a human push can confirm a run, and Actions must be enabled in the repo
+  settings.
+- **The backend image uses `eclipse-temurin:17-*`**; the old `openjdk:` tags no
+  longer exist, so `backend/backend/Dockerfile` must not go back to them.
 - **`Voice` shells out to `.\venv\Scripts\activate.bat`**, a Windows-only path.
   It will fail inside the Linux backend container unless a venv exists there.
 - **`DialogueService` prints the OpenRouter token** (`"Using API Token: " + key`)

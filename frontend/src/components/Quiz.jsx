@@ -1,6 +1,6 @@
 import { useState } from "react";
 import Video from "./Video"
-import Results from "./results";
+import Results from "./Results";
 import "./Quiz.css";
 
 

@@ -8,7 +8,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { exec, repoRoot, detectJava, firstLine } from "./lib/run.mjs";
+import { exec, repoRoot, detectJava, firstLine, javaMajorOf, isWin } from "./lib/run.mjs";
 
 const ALL = ["frontend", "backend", "python"];
 const argv = process.argv.slice(2);
@@ -49,6 +49,28 @@ function pickPython() {
   return null;
 }
 
+/**
+ * Sum the JUnit XML Gradle writes under build/test-results/test.
+ * `cleanTest` guarantees the directory only holds this invocation's output;
+ * a missing directory therefore reads as zero tests and fails closed.
+ */
+function readTestCounts(dir) {
+  const total = { tests: 0, failures: 0, errors: 0, skipped: 0 };
+  if (!fs.existsSync(dir)) return total;
+  for (const file of fs.readdirSync(dir).filter((f) => /^TEST-.*\.xml$/.test(f))) {
+    const xml = fs.readFileSync(path.join(dir, file), "utf8");
+    // Anchor to the opening <testsuite> tag: the test JVM's stdout lives in
+    // <system-out> CDATA and could otherwise fake a count.
+    const suite = xml.match(/<testsuite\b[^>]*>/)?.[0] ?? "";
+    const num = (name) => Number((suite.match(new RegExp(`${name}="(\\d+)"`)) || [])[1] ?? 0);
+    total.tests += num("tests");
+    total.failures += num("failures");
+    total.errors += num("errors");
+    total.skipped += num("skipped");
+  }
+  return total;
+}
+
 // --- frontend -------------------------------------------------------------
 if (enabled.includes("frontend")) {
   const dir = path.join(repoRoot, "frontend");
@@ -76,12 +98,40 @@ if (enabled.includes("backend")) {
     );
   } else {
     const backendDir = path.join(repoRoot, "backend", "backend");
-    const jdkHome = java.source !== "java" ? path.dirname(path.dirname(java.source)) : undefined;
-    const gradle = exec("gradlew", ["--no-daemon", "test"], {
+    // On CI, actions/setup-java sets JAVA_HOME to 17; honour it instead of
+    // forcing detectJava()'s highest JDK (which may be 21 from /usr/lib/jvm).
+    const explicitHome = process.env.JAVA_HOME;
+    const explicitMajor = explicitHome
+      ? javaMajorOf(path.join(explicitHome, "bin", isWin ? "java.exe" : "java"))
+      : null;
+    const explicitUsable = explicitMajor !== null && explicitMajor >= 17;
+    const jdkHome =
+      !explicitUsable && java.source !== "java" ? path.dirname(path.dirname(java.source)) : undefined;
+    const gradle = exec("gradlew", ["--no-daemon", "cleanTest", "test"], {
       cwd: backendDir,
       env: jdkHome ? { JAVA_HOME: jdkHome } : undefined,
     });
-    record("backend test", gradle.ok ? "pass" : "fail", gradle.ok ? "" : firstLine(gradle.stderr || gradle.stdout), gradle.ms);
+    if (!gradle.ok) {
+      record("backend test", "fail", firstLine(gradle.stderr || gradle.stdout), gradle.ms);
+    } else {
+      // Gradle exited 0; prove tests actually ran instead of trusting the exit code.
+      const counts = readTestCounts(path.join(backendDir, "build", "test-results", "test"));
+      if (counts.tests - counts.skipped === 0) {
+        record(
+          "backend test",
+          "fail",
+          `0 tests executed (${counts.skipped} skipped) — JUnit Platform is likely disabled; enable useJUnitPlatform() for the test task in backend/backend/build.gradle`,
+          gradle.ms,
+        );
+      } else {
+        record(
+          "backend test",
+          "pass",
+          `${counts.tests} test(s), ${counts.failures} failure(s), ${counts.errors} error(s), ${counts.skipped} skipped`,
+          gradle.ms,
+        );
+      }
+    }
   }
 }
 
@@ -91,8 +141,29 @@ if (enabled.includes("python")) {
   if (!python) {
     skipStep("python syntax", "no python interpreter found");
   } else {
-    const res = exec(python, ["-m", "compileall", "-q", "voice_service"], { cwd: repoRoot });
-    record("python syntax", res.ok ? "pass" : "fail", res.ok ? "" : firstLine(res.stderr || res.stdout), res.ms);
+    const pythonTargets = [
+      { label: "voice_service", args: ["-m", "compileall", "-q", "voice_service"] },
+      {
+        label: "whisper_aligner.py",
+        args: ["-m", "py_compile", "backend/backend/src/main/python/whisper_aligner.py"],
+      },
+    ];
+    let failure = null;
+    let pythonMs = 0;
+    for (const target of pythonTargets) {
+      // Capture so a syntax error can be named in the record; the output is
+      // echoed verbatim on failure below.
+      const res = exec(python, target.args, { cwd: repoRoot, capture: true });
+      pythonMs += res.ms;
+      if (!res.ok) {
+        failure = { label: target.label, output: res.stderr || res.stdout, first: firstLine(res.stderr || res.stdout) };
+        break;
+      }
+    }
+    if (failure) {
+      if (failure.output.trim()) console.log(failure.output.trimEnd());
+      record("python syntax", "fail", `${failure.label}: ${failure.first}`, pythonMs);
+    } else record("python syntax", "pass", "", pythonMs);
   }
 }
 
