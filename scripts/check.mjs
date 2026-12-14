@@ -143,10 +143,6 @@ if (enabled.includes("python")) {
   } else {
     const pythonTargets = [
       { label: "voice_service", args: ["-m", "compileall", "-q", "voice_service"] },
-      {
-        label: "whisper_aligner.py",
-        args: ["-m", "py_compile", "backend/backend/src/main/python/whisper_aligner.py"],
-      },
     ];
     let failure = null;
     let pythonMs = 0;

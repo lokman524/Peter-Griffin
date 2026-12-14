@@ -1,18 +1,31 @@
-import React, { useState, useEffect } from "react";
+import { useState } from "react";
 import "./InputForm.css";
-import Loading from "./Loading";
-import Quiz from "./Quiz";
 import * as pdfjsLib from 'https://mozilla.github.io/pdf.js/build/pdf.mjs';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://mozilla.github.io/pdf.js/build/pdf.worker.mjs';
 
-function InputForm() {
+/** Extract the text of an attached PDF in the browser (pdf.js comes from the CDN). */
+async function extractPdfText(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const pdf = await pdfjsLib.getDocument(url).promise;
+    const pages = [];
+    for (let currentPage = 1; currentPage <= pdf.numPages; currentPage++) {
+      const page = await pdf.getPage(currentPage);
+      const textContent = await page.getTextContent();
+      pages.push(textContent.items.map((item) => item.str).join(''));
+    }
+    return pages.join('\n').trim();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function InputForm({ onSubmit }) {
   const [paragraph, setParagraph] = useState("");
   const [fileContent, setFileContent] = useState(null);
-  const [submittedData, setSubmittedData] = useState(null);
   const [submitMessage, setSubmitMessage] = useState("");
-  const [isFormSubmitted, setIsFormSubmitted] = useState(false);
-  const [fileUrl, setFileUrl] = useState(null);
+  const [isExtracting, setIsExtracting] = useState(false);
 
   function handleParagraphChange(e) {
     setParagraph(e.target.value);
@@ -20,87 +33,48 @@ function InputForm() {
 
   function handleFileChange(e) {
     const file = e.target.files[0];
-    if (file) {
-      setFileContent(file);
-      const url = URL.createObjectURL(file);
-      setFileUrl(url);
-    } else {
-      setFileContent(null);
-    }
+    setFileContent(file ?? null);
   }
 
-  function extractText (pdfUrl){
-    var pdf = pdfjsLib.getDocument(pdfUrl);
-    return pdf.promise.then(function (pdf){
-        let totalPageCount = pdf.numPages;
-        let countPromises = [];
-        for (let currentPage = 1; currentPage <= totalPageCount; currentPage++){
-          let page = pdf.getPage(currentPage);
-          countPromises.push(
-            page.then(function (page){
-              let textContent = page.getTextContent();
-              return textContent.then(function (text){
-                return text.items.map(function (s){
-                  return s.str;
-                })
-                .join('');
-              });
-            }),
-          );
-        }
-        return Promise.all(countPromises).then(function (texts){
-          return texts.join('');
-        });
-      });
-  }
-
-  function handleSubmit(e) {
+  async function handleSubmit(e) {
     e.preventDefault();
+
     if (!paragraph.trim() && !fileContent) {
-      setSubmitMessage("Please enter a paragraph or a file before submitting.");
+      setSubmitMessage("Please enter a paragraph or attach a file before submitting.");
       return;
     }
-    setSubmittedData({
-      paragraph,
-      fileContent,
-    });
-    setSubmitMessage("Form submitted successfully!");
-    setIsFormSubmitted(true);
-  }
 
+    setSubmitMessage("");
+    let promptContent = paragraph.trim();
 
-  useEffect(() => {
-    if (submittedData) {
-      console.log("Submitted Data:", submittedData);
-      if (fileUrl){
-        console.log("file url:" + fileUrl);
-        extractText(fileUrl).then(
-          function (text) {
-            console.log('Extracted text:\n' + text);
-          },
-          function (reason) {
-            console.error(reason);
-          },
+    if (fileContent) {
+      setIsExtracting(true);
+      try {
+        const extractedText = await extractPdfText(fileContent);
+        if (!extractedText) {
+          setSubmitMessage(
+            `Could not find any text in ${fileContent.name}. Only PDF text can be read in the browser.`,
+          );
+          return;
+        }
+        promptContent = [promptContent, extractedText].filter(Boolean).join("\n\n");
+      } catch (err) {
+        setSubmitMessage(
+          `Could not read ${fileContent.name}: ${err?.message ?? err}. Only PDF text can be read in the browser.`,
         );
+        return;
+      } finally {
+        setIsExtracting(false);
       }
     }
-  }, [submittedData,fileUrl]);
 
-  // Uncomment this if you want to show a loading component after submission
-  //if (isFormSubmitted) { return (<Loading />); }
-  if (isFormSubmitted) { 
-    return (
-      <div className="app-container">
-        <Quiz 
-          setIsFormSubmitted={setIsFormSubmitted} 
-          setParagraph={setParagraph} 
-          setFileContent={setFileContent} 
-          setFileUrl={setFileUrl}
-          setSubmittedData={setSubmittedData}
-          setSubmitMessage={setSubmitMessage}
-        />
-      </div>
-    ); }
+    if (!promptContent) {
+      setSubmitMessage("Please enter a paragraph or attach a file before submitting.");
+      return;
+    }
+
+    onSubmit(promptContent);
+  }
 
   return (
     <div className="container">
@@ -123,13 +97,13 @@ function InputForm() {
           onChange={handleFileChange}
         />
 
-        <button type="submit">Submit</button>
+        <button type="submit" disabled={isExtracting}>
+          {isExtracting ? "Reading file..." : "Submit"}
+        </button>
       </form>
 
       {submitMessage && (
-        <p style={{ marginTop: "20px", color: submitMessage.includes("successfully") ? "green" : "red" }}>
-          {submitMessage}
-        </p>
+        <p style={{ marginTop: "20px", color: "#c0392b" }}>{submitMessage}</p>
       )}
     </div>
   );

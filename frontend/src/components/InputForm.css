@@ -81,6 +81,27 @@
   button:hover {
     background: #27ae60;
   }
+  .error-banner {
+    margin-top: 20px;
+    padding: 14px 16px;
+    border: 1px solid #e74c3c;
+    border-radius: 10px;
+    background: #fdecea;
+    color: #922b21;
+  }
+  .error-banner p {
+    margin: 6px 0 0;
+    overflow-wrap: anywhere;
+  }
+  .error-banner-detail {
+    font-size: 0.85rem;
+    color: #c0392b;
+  }
+  .app-shell {
+    width: 100%;
+    max-width: 600px;
+    margin: 50px auto;
+  }
 
   @media (max-width: 480px) {
     .container {

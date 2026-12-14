@@ -27,3 +27,12 @@ services:
       - ./voice_storage:/app/voice_storage
     depends_on:
       - tts-api
+
+  web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend

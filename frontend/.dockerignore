@@ -1,0 +1,25 @@
+# Installed dependencies and build output are produced inside the image
+node_modules
+dist
+
+# Version control and editor/OS noise
+.git
+.gitignore
+.vscode
+.idea
+
+# Logs
+*.log
+npm-debug.log*
+
+# Local environment and scratch files
+.env
+.env.*
+*.local
+Thumbs.db
+.DS_Store
+
+# Not needed for the build
+README.md
+Dockerfile
+.dockerignore

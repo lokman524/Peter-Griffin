@@ -61,6 +61,7 @@ networkx==3.4.2
 num2words==0.5.14
 numba==0.61.2
 numpy==2.2.6
+openai-whisper==20240930
 packaging==25.0
 pillow==11.3.0
 platformdirs==4.4.0
@@ -91,11 +92,13 @@ sympy==1.14.0
 tensorboard==2.20.0
 tensorboard-data-server==0.7.2
 threadpoolctl==3.6.0
+tiktoken==0.8.0
 tokenizers==0.22.0
 torch==2.8.0
 torchaudio==2.8.0
 tqdm==4.67.1
 transformers==4.56.1
+triton==3.4.0 ; sys_platform == "linux" and platform_machine == "x86_64"
 typeguard==4.4.4
 typing-inspection==0.4.1
 typing_extensions==4.15.0

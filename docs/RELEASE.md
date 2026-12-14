@@ -4,12 +4,14 @@
 
 | Component | Target | How |
 |---|---|---|
+| Web (3000) | this machine / single Docker host | `docker compose up -d --build web` — nginx serves the built UI and proxies `/api` to the backend |
 | Backend (8080) | this machine / single Docker host | `docker compose up -d --build backend` |
 | TTS API (8000) | same host, needs CPU/RAM for XTTS v2 | `docker compose up -d --build tts-api` |
-| Frontend | static build, not deployed yet | `npm --prefix frontend run build` → `frontend/dist/` |
 
-No registry and no hosted environment yet. `npm run deploy` builds and restarts
-the local compose stack and records the commit in `.deploy/state.json`.
+The app is used through the `web` service: `http://localhost:3000`. Ports 8080
+and 8000 stay published for debugging only. No registry and no hosted
+environment yet. `npm run deploy` builds and restarts the local compose stack and
+records the commit in `.deploy/state.json`.
 
 ## Preconditions
 
@@ -24,17 +26,17 @@ the local compose stack and records the commit in `.deploy/state.json`.
 1. `npm run check`
 2. `npm run deploy`
    - writes `.deploy/state.json` with the current commit
-   - rebuilds and restarts `backend` and `tts-api`
-   - waits for both ports, up to 5 minutes (the first TTS build downloads the model)
+   - rebuilds and restarts `web`, `backend` and `tts-api`
+   - waits for the backend and TTS ports, up to 5 minutes (the first TTS build downloads the model)
 
 ## Verification
 
-- `GET http://localhost:8000/` returns `{"status": "healthy"}`
-- `docker compose ps` shows both services `running` (not restarting)
+- `GET http://localhost:8000/` returns `{"status": "healthy"}` (`503`/`degraded` means XTTS or Whisper is not loaded)
+- `docker compose ps` shows `web`, `backend` and `tts-api` `running` (not restarting)
 - `POST http://localhost:8080/api/v1/reel/generate_reel` with a short prompt
   returns a reel with non-empty `dialogues` and a `videoData.sequence`
 - `docker compose logs --tail=50 backend` has no `Connection refused` to `tts-api`
-- Frontend: `npm run dev`, submit text, confirm it renders
+- Open `http://localhost:3000`, submit text, confirm the reel renders and plays
 
 ## Rollback
 

@@ -1,21 +1,15 @@
 package org.petergriffin.backend.reel;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import jakarta.annotation.Resource;
-import org.petergriffin.backend.dialogue.DialogueService;
+import org.petergriffin.backend.dialogue.DialogueServiceException;
 import org.petergriffin.backend.prompt.Prompt;
+import org.petergriffin.backend.voice.VoiceServiceException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-import java.awt.*;
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.io.OutputStreamWriter;
-import java.io.PrintWriter;
-import java.nio.charset.StandardCharsets;
-import java.util.zip.ZipOutputStream;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 @RestController
 @RequestMapping(path = "api/v1/reel")
@@ -24,14 +18,14 @@ public class ReelController {
     private final ReelService reelService;
 
     @Autowired
-    public ReelController(ReelService reelService, DialogueService dialogueService) {
+    public ReelController(ReelService reelService) {
         this.reelService = reelService;
     }
 
     /**
      *
      * @param prompt
-     * @return Response of the following body format
+     * @return 200 with the following body on success
      * {
      *     dialogues : [
      *          "Dialogue 1",
@@ -62,16 +56,33 @@ public class ReelController {
      *         }
      *     }
      * }
+     *
+     * and a stage-tagged body on failure: 502 {"stage":"dialogue"|"voice","message":...},
+     * 500 {"stage":"reel","message":...}. Never 200 with a null body.
      */
     @PostMapping(path = "/generate_reel")
-    public Reel generateReel(@RequestBody Prompt prompt){
-        System.out.println(prompt.getPromptContent());
-        try{
-            return reelService.createReel(prompt); //Notes be received from the body of the API call
-        } catch (Exception e){
-            System.out.println(e.getStackTrace().toString());
-            return null;
+    public ResponseEntity<Object> generateReel(@RequestBody Prompt prompt) {
+        try {
+            Reel reel = reelService.createReel(prompt); //Notes be received from the body of the API call
+            if (reel == null) {
+                return failure(HttpStatus.INTERNAL_SERVER_ERROR, "reel", "reel stage produced no reel");
+            }
+            return ResponseEntity.ok(reel);
+        } catch (VoiceServiceException e) {
+            return failure(HttpStatus.BAD_GATEWAY, "voice", e.getMessage());
+        } catch (DialogueServiceException e) {
+            return failure(HttpStatus.BAD_GATEWAY, "dialogue", e.getMessage());
+        } catch (Exception e) {
+            return failure(HttpStatus.INTERNAL_SERVER_ERROR, "reel", e.getMessage());
         }
+    }
+
+    /** Stage-tagged 5xx body; the spec deliberately stops at status + stage. */
+    private static ResponseEntity<Object> failure(HttpStatus status, String stage, String message) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("stage", stage);
+        body.put("message", message == null || message.isBlank() ? stage + " stage failed" : message);
+        return ResponseEntity.status(status).body(body);
     }
 
 }

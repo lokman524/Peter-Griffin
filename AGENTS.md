@@ -8,14 +8,15 @@ word-level subtitle timings, and a playable video reel.
 - `frontend/` — React 19 + Vite 6, **JavaScript (JSX)**, no TypeScript
 - `backend/backend/` — Spring Boot 3.4, Java **17** toolchain, Gradle 8.13 wrapper
 - `voice_service/` — FastAPI + Coqui XTTS v2, Python 3.11 (in Docker)
-- `compose.yaml` — wires `backend` (8080) + `tts-api` (8000); the frontend is not containerized
+- `compose.yaml` — wires `web` (3000) → `backend` (8080) → `tts-api` (8000)
 
 ## Commands
 
 - install: `npm run setup` (frontend deps only; Java/Python run in Docker or via local toolchains)
-- dev: `npm run dev` (Vite) — full stack: `docker compose up -d`
+- dev: `npm run dev` — Vite on 5173, **dev only**; full stack: `docker compose up` serves
+  the app at `http://localhost:3000` (nginx `web` service, `/api` proxied to 8080)
 - check: `npm run check` — frontend lint+build (Linux-safe), backend tests (fails if 0
-  execute), python syntax incl. `whisper_aligner.py`
+  execute), python syntax (`compileall voice_service`)
 - ci: push any branch — `.github/workflows/ci.yml` runs `check` + `docker`
 - doctor: `npm run doctor` — repo consistency and toolchain checks
 - smoke: `npm run smoke` — probe 8080/8000 on a running stack
@@ -28,7 +29,7 @@ word-level subtitle timings, and a playable video reel.
 
 - API routes: `backend/backend/src/main/java/org/petergriffin/backend/*/*Controller.java`
 - Reel pipeline: `reel/ReelService.java` → `dialogue/DialogueService.java` → `voice/VoiceService.java`
-- Word timings: `backend/backend/src/main/python/whisper_aligner.py`
+- Word timings: `voice_service/aligner.py` (Whisper, loaded once at startup)
 - TTS service: `voice_service/main.py`
 - UI: `frontend/src/components/`
 - Full map: `docs/PROJECT_MAP.md` (read before broad searching)
