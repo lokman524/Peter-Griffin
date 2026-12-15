@@ -36,3 +36,7 @@ backend/backend/src/main/python/segment_*.wav
 # OS / editor
 .DS_Store
 Thumbs.db
+
+# Local agent/spec state (kept on disk, not versioned)
+.opencode/
+docs/specs/
