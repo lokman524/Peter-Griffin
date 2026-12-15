@@ -1,43 +1,58 @@
-/* Design tokens — "Late-night cartoon quiz show" */
+/* Design tokens — Family Guy title card / Quahog Cable Access, Channel 5 */
 :root {
-  /* Color */
-  --ink-950: #0e0d14;
-  --ink-900: #12111a;
-  --ink-800: #1b1a26;
-  --ink-700: #26243a;
-  --ink-500: #3a3752;
-  --cream-100: #fff3dc;
-  --cream-200: #f6e7c8;
+  /* Ink, paper and studio surfaces */
+  --ink-950: #12111a;
+  --ink-900: #17161f;
+  --ink-800: #23212e;
+  --ink-700: #2f2c3f;
+  --ink-500: #4a4560;
+  --cream-100: #fff8e8;
+  --cream-200: #f6ead0;
+  --paper: #fffcf2;
   --ink-text: #1a1625;
   --ink-muted: #5a5248;
   --stage-text: #fdf3e1;
-  --stage-muted: #b9b4c9;
+  --stage-muted: #c9c4d8;
+
+  /* Family Guy show palette */
+  --fg-blue: #0a8fd8;
+  --fg-sky: #2aa9e6;
+  --fg-sky-soft: #8ad8f6;
+  --fg-blue-deep: #0b6ea8;
+  --fg-yellow: #ffd23f;
+  --fg-orange: #ff9f1c;
+  --fg-grass: #3fae49;
+  --fg-red: #d7263d;
+  --fg-teal: #1fc8b4;
+  --fg-wood: #d98a3a;
+  --fg-wood-dark: #9a5620;
+
+  /* Legacy role tokens kept for component styles */
   --tomato: #ff5a47;
   --tomato-deep: #c8351f;
-  --mustard: #ffc857;
-  --teal: #2dd4bf;
+  --mustard: #ffd23f;
+  --teal: #1fc8b4;
   --teal-ink: #0b6b61;
   --error-bg: #ffe4e0;
   --error-ink: #5c1410;
   --error-edge: #b3261e;
-  --focus: #ffc857;
+  --focus: #ffd23f;
   --focus-on-light: #1a1625;
 
   /* Typography */
-  --font-display: "Bricolage Grotesque", "Archivo Black", Impact, "Arial Black",
-    "Segoe UI", sans-serif;
+  --font-display: "Luckiest Guy", "Bricolage Grotesque", "Arial Black", sans-serif;
   --font-body: "Space Grotesk", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --font-mono: ui-monospace, "JetBrains Mono", SFMono-Regular, Consolas, monospace;
-  --text-hero: clamp(1.9rem, 4.2vw, 3.2rem);
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  --text-hero: clamp(2rem, 4.2vw, 3.45rem);
   --text-caption: clamp(1.25rem, 2.3vw, 1.95rem);
   --text-body: 1rem;
   --text-small: 0.875rem;
   --leading-body: 1.5;
   --leading-caption: 1.35;
-  --tracking-display: -0.02em;
+  --tracking-display: 0.01em;
   --tracking-overline: 0.08em;
-  --weight-display: 800;
-  --weight-caption: 700;
+  --weight-display: 400;
+  --weight-caption: 400;
 
   /* Spacing */
   --sp-1: 4px;
@@ -54,21 +69,25 @@
   --page-pad: clamp(16px, 4vw, 40px);
 
   /* Radii */
-  --r-sm: 6px;
-  --r-md: 12px;
-  --r-lg: 20px;
+  --r-sm: 8px;
+  --r-md: 14px;
+  --r-lg: 22px;
   --r-pill: 999px;
 
-  /* Shadows */
-  --shadow-sticker: 4px 4px 0 rgba(0, 0, 0, 0.55);
-  --shadow-tv: 0 0 0 2px #000, 0 18px 0 -6px #000, 0 28px 48px rgba(0, 0, 0, 0.45);
-  --shadow-btn-hover: 4px 4px 0 var(--mustard);
+  /* Shadows — flat cel world with thick ink offsets */
+  --shadow-sticker: 5px 5px 0 var(--ink-950);
+  --shadow-card: 8px 8px 0 var(--ink-950);
+  --shadow-tv: 10px 10px 0 var(--ink-950);
+  --shadow-tv-legacy: 0 0 0 2px #000, 0 18px 0 -6px #000, 0 28px 48px rgba(0, 0, 0, 0.45);
+  --shadow-btn: 4px 4px 0 var(--ink-950);
+  --shadow-btn-hover: 6px 6px 0 var(--ink-950);
 
   /* Motion */
   --dur-fast: 120ms;
   --dur-base: 180ms;
-  --dur-slow: 260ms;
+  --dur-slow: 280ms;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 /* Minimal reset */
@@ -81,11 +100,16 @@
 body {
   margin: 0;
   min-height: 100vh;
-  background: var(--ink-900);
-  color: var(--stage-text);
+  background: var(--cream-100);
+  color: var(--ink-text);
   font-family: var(--font-body);
   font-size: var(--text-body);
   line-height: var(--leading-body);
+}
+
+::selection {
+  background: var(--fg-yellow);
+  color: var(--ink-950);
 }
 
 img,
@@ -108,10 +132,10 @@ button:disabled {
   cursor: not-allowed;
 }
 
-/* Global focus-visible default (dark surfaces; cream surfaces override with --focus-on-light) */
+/* Global focus ring: ink on light and sky surfaces; dark stages override with --focus */
 :focus-visible {
-  outline: 3px solid var(--focus);
-  outline-offset: 2px;
+  outline: 3px solid var(--ink-950);
+  outline-offset: 3px;
 }
 
 /* Screen-reader-only utility (still focusable) */
@@ -135,25 +159,26 @@ button:disabled {
   gap: var(--sp-2);
   min-height: 44px;
   padding: var(--sp-3) var(--sp-5);
-  border: 2px solid var(--ink-text);
+  border: 3px solid var(--ink-950);
   border-radius: var(--r-sm);
   font-family: var(--font-body);
-  font-weight: var(--weight-display);
+  font-weight: 700;
   line-height: 1.1;
   text-decoration: none;
   cursor: pointer;
-  transition: transform var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease),
-    background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  transition: transform var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
 }
 
 .btn:hover:not(:disabled) {
-  transform: translate(-1px, -1px);
+  transform: translate(-2px, -2px);
   box-shadow: var(--shadow-btn-hover);
 }
 
 .btn:active:not(:disabled) {
   transform: translate(2px, 2px);
-  box-shadow: none;
+  box-shadow: 1px 1px 0 var(--ink-950);
 }
 
 .btn:disabled,
@@ -165,13 +190,14 @@ button:disabled {
 }
 
 .btn-primary {
-  background: var(--tomato);
+  background: var(--fg-yellow);
   color: var(--ink-950);
+  box-shadow: var(--shadow-btn);
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: var(--tomato-deep);
-  color: var(--cream-100);
+  background: var(--fg-orange);
+  color: var(--ink-950);
 }
 
 /* Form control base */
@@ -179,6 +205,7 @@ input,
 textarea,
 select {
   color: inherit;
+  caret-color: var(--fg-blue);
 }
 
 /* Reduced motion guard */

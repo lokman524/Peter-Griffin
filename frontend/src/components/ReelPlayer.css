@@ -52,6 +52,41 @@
   );
 }
 
+/* Active speaker's full-body cutout: above the scrim, below captions/controls */
+.reel-character {
+  position: absolute;
+  z-index: 1;
+  right: 1%;
+  bottom: 0;
+  width: auto;
+  height: 52%;
+  max-width: 82%;
+  object-fit: contain;
+  object-position: bottom center;
+  pointer-events: none;
+  user-select: none;
+  filter: drop-shadow(0 12px 18px rgba(0, 0, 0, 0.55));
+  animation: reel-character-in var(--dur-base) var(--ease);
+}
+
+@keyframes reel-character-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reel-character {
+    animation: none;
+  }
+}
+
 /* Top overlay: brand/username, playing-only ON AIR lamp, segment counter */
 .reel-topbar {
   position: absolute;
@@ -315,6 +350,40 @@
   color: var(--ink-950);
 }
 
+/* Compact 1.5× pitch toggle: two-line pill that fits beside the transport */
+.reel-pitch-toggle {
+  flex: none;
+  flex-direction: column;
+  gap: 0;
+  padding: 0 6px;
+  font-family: var(--font-mono);
+  line-height: 1.05;
+  white-space: nowrap;
+}
+
+.reel-pitch-rate {
+  font-size: 0.58rem;
+  font-weight: 700;
+  color: var(--mustard);
+}
+
+.reel-pitch-label {
+  font-size: 0.52rem;
+  font-weight: 700;
+  letter-spacing: var(--tracking-overline);
+  text-transform: uppercase;
+  color: var(--stage-muted);
+}
+
+.reel-pitch-toggle-on {
+  background: rgba(255, 200, 87, 0.16);
+  border-color: var(--mustard);
+}
+
+.reel-pitch-toggle-on .reel-pitch-label {
+  color: var(--mustard);
+}
+
 /* Sliders: global reel timeline, volume */
 .reel-global {
   display: flex;
@@ -500,6 +569,41 @@
   text-shadow: 0 1px 6px rgba(0, 0, 0, 0.9);
 }
 
+/* Endcard actions: wrap cleanly on narrow stages (320px) */
+.reel-endcard-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  width: 100%;
+  min-width: 0;
+}
+
+.reel-endcard-actions .reel-btn {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.reel-download-icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
+.reel-endcard-error {
+  margin: 0;
+  max-width: 100%;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0.02em;
+  color: var(--tomato);
+  overflow-wrap: anywhere;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.9);
+}
+
 /* Segment text */
 .reel-progress-text {
   margin: 0;
@@ -533,7 +637,22 @@
     padding: 0 10px 12px;
   }
 
+  .reel-controls {
+    gap: 6px;
+  }
+
   .reel-topbar {
     padding: 10px 10px 0;
+  }
+}
+
+/* Narrow phones: keep the pinned-open volume slider from crowding the row */
+@media (max-width: 360px) {
+  .reel-volume:hover .reel-volume-input,
+  .reel-volume:focus-within .reel-volume-input,
+  .reel-volume-open .reel-volume-input,
+  .reel-volume-input:focus-visible {
+    width: 56px;
+    margin-right: 6px;
   }
 }

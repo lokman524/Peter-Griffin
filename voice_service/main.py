@@ -1,4 +1,6 @@
+import asyncio
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -7,17 +9,24 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import List
+from typing import Any, List
 
 import numpy as np
 import soundfile as sf
 import torch
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 from TTS.api import TTS
 
 from aligner import WHISPER_MODEL, WhisperUnavailable, align, get_whisper, is_loaded, load_error
+from render import (
+    RenderCancelledError,
+    RenderError,
+    RenderUnavailableError,
+    RenderValidationError,
+)
+from render import render_reel as render_reel_mp4
 
 app = FastAPI()
 
@@ -64,6 +73,17 @@ REFERENCE_WAV = Path(__file__).resolve().parent / "ref.wav"
 # Per-request scratch directory; the compose bind mount puts it on the host.
 OUTPUT_DIR = Path(os.environ.get("OUTPUT_DIR", "/app/output/tmp"))
 STALE_AFTER_SECONDS = 60 * 60
+
+# Read-only reel assets (background clips + character portraits) and the
+# bundled caption font for the server-side MP4 renderer.
+RENDER_ASSETS_DIR = Path(os.environ.get("RENDER_ASSETS_DIR", "/render_assets"))
+RENDER_FONTS_DIR = Path(
+    os.environ.get("RENDER_FONTS_DIR", str(Path(__file__).resolve().parent / "fonts"))
+)
+# Rendering is CPU-heavy and memory-bounded (cached overlays): serialize it.
+# It deliberately does NOT take `_tts_lock`: rendering only reads assets and
+# works even while the models are still loading.
+_render_lock = threading.Semaphore(1)
 
 # Persistent cache for identical synthesis lines (WAV + duration + words). It
 # defaults into the `tts-models` volume, next to the other model caches
@@ -201,6 +221,26 @@ def _bootstrap():
         print(f"whisper warm-up failed: {exc}", flush=True)
 
 
+def _warm_render_time_stretch():
+    """Pre-compile librosa/numba's time-stretch ufuncs off the request path.
+
+    The first `librosa.effects.time_stretch` call triggers a ~15 s numba JIT
+    compile; warming it once at startup makes the first `/render_reel` fast.
+    Purely optional: a failure only logs and the first render pays the cost.
+    """
+    started = time.monotonic()
+    try:
+        import numpy as _np
+        import librosa
+
+        librosa.effects.time_stretch(
+            _np.zeros(4096, dtype=_np.float32), rate=1.5
+        )
+        print(f"render: time_stretch ready in {time.monotonic() - started:.1f}s", flush=True)
+    except Exception as exc:
+        print(f"render: time_stretch warm-up failed ({exc})", flush=True)
+
+
 def get_tts():
     """Return the loaded model, or raise 503 without ever waiting on the load."""
     if _xtts_state == "ready" and _tts is not None:
@@ -266,6 +306,19 @@ class SynthRequest(BaseModel):
 class BatchSynthRequest(BaseModel):
     lines: List[str]
     language: str = "en"
+
+
+class RenderReelRequest(BaseModel):
+    """Payload from the backend's `/api/v1/reel/export`.
+
+    Fields are intentionally permissive here so validation happens in one
+    place (`render.py`) and returns clear 400/413 details instead of 422s.
+    """
+
+    sequence: Any = None
+    background: Any = "default"
+    speed: Any = 1.5
+    preserve_pitch: Any = True
 
 
 def _ensure_output_dir():
@@ -760,6 +813,11 @@ def warm_models():
     # Models load in the background so uvicorn starts listening (and `/health`
     # answers 503 "loading") instead of blocking for the first-run download.
     threading.Thread(target=_bootstrap, name="model-bootstrap", daemon=True).start()
+    # Warm the renderer's pitch-preserving time-stretch JIT in parallel; it
+    # touches no models and does not block startup or `/health`.
+    threading.Thread(
+        target=_warm_render_time_stretch, name="render-warmup", daemon=True
+    ).start()
 
 
 @app.get("/")
@@ -825,3 +883,72 @@ def synthesize_batch_stream(batch: BatchSynthRequest):
 def get_voice(text_input: TextInput):
     audio, _duration, _words = _synthesize(text_input.text)
     return Response(content=audio, media_type="audio/wav")
+
+
+def _acquire_render_slot(cancel_event: threading.Event) -> bool:
+    """Wait for the single render slot, giving up when the client disconnects."""
+    while not cancel_event.is_set():
+        if _render_lock.acquire(timeout=0.05):
+            return True
+    return False
+
+
+def _render_reel_sync(payload, cancel_event):
+    """Run one render under `_render_lock`, aborting queued/running if cancelled."""
+    if not _acquire_render_slot(cancel_event):
+        raise RenderCancelledError("render cancelled before start")
+    try:
+        if cancel_event.is_set():
+            raise RenderCancelledError("render cancelled before start")
+        return render_reel_mp4(
+            payload,
+            assets_dir=RENDER_ASSETS_DIR,
+            fonts_dir=RENDER_FONTS_DIR,
+            cancel_event=cancel_event,
+        )
+    finally:
+        _render_lock.release()
+
+
+async def _watch_render_disconnect(request: Request, cancel_event: threading.Event):
+    """Poll the ASGI receive channel and flag the renderer when the client goes."""
+    while not cancel_event.is_set():
+        if await request.is_disconnected():
+            cancel_event.set()
+            return
+        await asyncio.sleep(0.05)
+
+
+@app.post("/render_reel")
+async def render_reel_endpoint(request: RenderReelRequest, http_request: Request):
+    """Render a reel sequence to MP4 bytes (clean stage, speed/pitch applied).
+
+    Does not require the TTS/Whisper models and never waits on `_tts_lock`;
+    only the bundled assets/fonts are needed. Concurrent renders are
+    serialized by `_render_lock`; a client disconnect cancels both a queued
+    wait and the running render so the slot is released promptly.
+    """
+    payload = request.model_dump()
+    cancel_event = threading.Event()
+    watcher = asyncio.create_task(_watch_render_disconnect(http_request, cancel_event))
+    try:
+        mp4 = await asyncio.to_thread(_render_reel_sync, payload, cancel_event)
+    except RenderValidationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    except RenderCancelledError:
+        return Response(status_code=499)
+    except RenderUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=f"render unavailable: {exc}") from exc
+    except RenderError as exc:
+        raise HTTPException(status_code=500, detail=f"render failed: {exc}") from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        print(f"render_reel: failed: {exc}", flush=True)
+        raise HTTPException(status_code=500, detail=f"render failed: {exc}") from exc
+    finally:
+        cancel_event.set()
+        watcher.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await watcher
+    return Response(content=mp4, media_type="video/mp4")

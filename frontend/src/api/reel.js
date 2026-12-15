@@ -41,9 +41,9 @@ async function readErrorBody(response) {
 }
 
 /** Build the ReelApiError for a non-OK HTTP response. */
-async function toHttpError(response) {
+async function toHttpError(response, fallbackStage = null) {
   const body = await readErrorBody(response);
-  const stage = typeof body?.stage === "string" ? body.stage : null;
+  const stage = typeof body?.stage === "string" ? body.stage : fallbackStage;
   const fallback = `The reel request failed with HTTP ${response.status}.`;
   const message =
     typeof body?.message === "string" && body.message.trim()
@@ -86,6 +86,56 @@ export async function generateReel(promptContent, { signal } = {}) {
       stage: "reel",
     });
   }
+}
+
+/**
+ * POST `{reel, background, speed, preservePitch}` to `/api/v1/reel/export`
+ * and resolve with the rendered MP4 `Blob`.
+ *
+ * Rejects with `ReelApiError` (stage `"export"`) for HTTP, network and empty
+ * body failures, and rethrows `AbortError` untouched so callers can ignore a
+ * request they cancelled themselves.
+ */
+export async function exportReelMp4(
+  reel,
+  { background = "default", speed = 1.5, preservePitch = true, signal } = {},
+) {
+  let response;
+  try {
+    response = await fetch(`${API_BASE}/api/v1/reel/export`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reel, background, speed, preservePitch }),
+      signal,
+    });
+  } catch (cause) {
+    if (cause?.name === "AbortError") throw cause;
+    throw new ReelApiError(
+      `Could not reach the reel API: ${cause?.message ?? "network error"}`,
+      { stage: "export" },
+    );
+  }
+
+  if (!response.ok) {
+    throw await toHttpError(response, "export");
+  }
+
+  let blob;
+  try {
+    blob = await response.blob();
+  } catch (cause) {
+    if (cause?.name === "AbortError") throw cause;
+    throw new ReelApiError(
+      `The reel export response could not be read: ${cause?.message ?? "network error"}`,
+      { stage: "export" },
+    );
+  }
+  if (!blob || blob.size === 0) {
+    throw new ReelApiError("The reel export returned an empty video body.", {
+      stage: "export",
+    });
+  }
+  return blob;
 }
 
 /**

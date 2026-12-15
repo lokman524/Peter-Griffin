@@ -13,8 +13,13 @@ services:
     volumes:
       - tts-models:/models
       - ./output:/app/output
+      # Read-only reel assets (background clips + character portraits) for the
+      # server-side MP4 renderer; never writable by the TTS container.
+      - ./frontend/src/assets:/render_assets:ro
     environment:
       - PYTHONUNBUFFERED=1
+      # Reel renderer asset root (matches the read-only mount above).
+      - RENDER_ASSETS_DIR=/render_assets
       # One volume holds every model cache: XTTS ($TTS_HOME), Hub downloads
       # ($HF_HOME) and torch/whisper caches ($XDG_CACHE_HOME). `down -v` drops it.
       - TTS_HOME=/models
@@ -67,6 +72,8 @@ services:
       # lines (~10 s each) is not cut off; override in .env for longer reels.
       - VOICE_CONNECT_TIMEOUT_MS=${VOICE_CONNECT_TIMEOUT_MS:-5000}
       - VOICE_READ_TIMEOUT_MS=${VOICE_READ_TIMEOUT_MS:-300000}
+      # Dedicated read timeout for the TTS /render_reel MP4 export call.
+      - EXPORT_READ_TIMEOUT_MS=${EXPORT_READ_TIMEOUT_MS:-300000}
       - OPENCODE_API_KEY=${OPENCODE_API_KEY:-}
       - OPENCODE_CHAT_URL=${OPENCODE_CHAT_URL:-https://opencode.ai/inference/go/openai/v1/chat/completions}
       - OPENCODE_MODEL=${OPENCODE_MODEL:-deepseek-v4.1-flash}

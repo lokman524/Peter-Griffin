@@ -97,7 +97,11 @@ RUN --mount=from=builder,source=/wheels,target=/wheels \
 # Application code and the reference clip (weights live in the volume).
 COPY main.py .
 COPY aligner.py .
+COPY render.py .
 COPY ref.wav .
+# Bundled caption font (Apache-2.0 Luckiest Guy + licence) for the server-side
+# reel renderer; no runtime CDN fetch.
+COPY fonts ./fonts
 
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONDONTWRITEBYTECODE=1

@@ -82,8 +82,9 @@ subtitles.
    answers `503` with `{"status": "loading" | "degraded", ...}` and the synthesis
    endpoints answer `503` instead of queueing behind the bootstrap — including
    in the window where XTTS is ready but Whisper is not.
-4. **Frontend** — `InputForm.jsx` extracts PDF text in the browser (PDF.js from a
-   CDN), `App.jsx` calls `api/reel.js` and renders `ReelPlayer.jsx`, which plays
+4. **Frontend** — `InputForm.jsx` extracts PDF text in the browser (PDF.js
+   vendored under `frontend/public/pdfjs/`, served same-origin), `App.jsx` calls
+   `api/reel.js` and renders `ReelPlayer.jsx`, which plays
    the sequence in order and highlights the spoken word.
 
 ## TTS service (`tts-api`): models and startup

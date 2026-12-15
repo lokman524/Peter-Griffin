@@ -105,7 +105,10 @@ public class VoiceService {
             }
             byte[] audioData = decodeAudio(response, url);
             Files.write(target, audioData);
-            return new VoiceClip(filename, toWordSeqence(response.get("words")));
+            return new VoiceClip(
+                    filename,
+                    toWordSeqence(response.get("words")),
+                    toSeconds(response.get("duration")));
         } catch (VoiceServiceException e) {
             deleteArtifact(target);
             throw e;
@@ -173,7 +176,10 @@ public class VoiceService {
                             "voice audio file " + target + " could not be written: " + e.getMessage(), e);
                 }
                 written.add(target);
-                clips.add(new VoiceClip(filename, toWordSeqence(result.get("words"))));
+                clips.add(new VoiceClip(
+                        filename,
+                        toWordSeqence(result.get("words")),
+                        toSeconds(result.get("duration"))));
             }
             return clips;
         } catch (VoiceServiceException e) {
@@ -296,7 +302,10 @@ public class VoiceService {
                                 "voice audio file " + target + " could not be written: " + e.getMessage(), e);
                     }
                     written.add(target);
-                    VoiceClip clip = new VoiceClip(filename, toWordSeqence(result.get("words")));
+                    VoiceClip clip = new VoiceClip(
+                            filename,
+                            toWordSeqence(result.get("words")),
+                            toSeconds(result.get("duration")));
                     try {
                         consumer.accept(expectedIndex, clip);
                     } catch (IOException e) {

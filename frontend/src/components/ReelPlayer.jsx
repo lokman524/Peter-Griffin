@@ -1,6 +1,78 @@
 import { useEffect, useRef, useState } from "react";
+import { exportReelMp4 } from "../api/reel";
 import reelBackground from "../assets/reel-background.mp4";
+import reelBackgroundMinecraft from "../assets/reel-background-minecraft.mp4";
+import peterImage from "../assets/characters/peter.png";
+import stewieImage from "../assets/characters/stewie.png";
+import loisImage from "../assets/characters/lois.png";
 import "./ReelPlayer.css";
+
+/** Reel voice segments always play at 1.5×; the toggle only controls pitch. */
+const REEL_PLAYBACK_RATE = 1.5;
+
+/** Decorative reel backgrounds; one is chosen at random per generated reel. */
+const REEL_BACKGROUNDS = [reelBackground, reelBackgroundMinecraft];
+
+/** Backend export key for each REEL_BACKGROUNDS entry (same order). */
+const REEL_BACKGROUND_KEYS = ["default", "minecraft"];
+
+/** Filename offered by the endcard MP4 download. */
+const EXPORT_FILENAME = "family-guy-reel.mp4";
+
+function pickBackgroundIndex() {
+  return Math.floor(Math.random() * REEL_BACKGROUNDS.length);
+}
+
+const DEFAULT_SPEAKER = "PETER";
+
+/** Full-body character cutout and reel handle for each backend speaker label. */
+const SPEAKER_CHARACTERS = {
+  PETER: {
+    name: "Peter Griffin",
+    username: "peter.griffin",
+    initials: "PG",
+    image: peterImage,
+  },
+  STEWIE: {
+    name: "Stewie Griffin",
+    username: "stewie.griffin",
+    initials: "SG",
+    image: stewieImage,
+  },
+  LOIS: {
+    name: "Lois Griffin",
+    username: "lois.griffin",
+    initials: "LG",
+    image: loisImage,
+  },
+};
+
+/** Normalize the backend speaker label, defaulting unknown/missing to PETER. */
+function normalizeSpeaker(speaker) {
+  if (typeof speaker !== "string") return DEFAULT_SPEAKER;
+  const label = speaker.trim().toUpperCase();
+  return label in SPEAKER_CHARACTERS ? label : DEFAULT_SPEAKER;
+}
+
+/** Apply the fixed reel playback rate and the pitch-preservation preference. */
+function applyPlaybackSettings(audio, preservePitch) {
+  if (!audio) return;
+  try {
+    audio.playbackRate = REEL_PLAYBACK_RATE;
+    audio.defaultPlaybackRate = REEL_PLAYBACK_RATE;
+  } catch {
+    // Ignore browsers that reject rate changes before metadata is ready.
+  }
+  for (const property of ["preservesPitch", "webkitPreservesPitch", "mozPreservesPitch"]) {
+    if (property in audio) {
+      try {
+        audio[property] = preservePitch;
+      } catch {
+        // Ignore unsupported pitch-preservation properties.
+      }
+    }
+  }
+}
 
 /** Decode the base64 WAV the backend returns into a blob URL. */
 function audioDataToObjectUrl(audioData) {
@@ -89,13 +161,19 @@ function ReelPlayer({
   const audioRef = useRef(null);
   const backgroundRef = useRef(null);
   const onErrorRef = useRef(onError);
+  const preservePitchRef = useRef(true);
   const pendingSeekRef = useRef(null);
   const playIntentRef = useRef(true);
   const isPlayingRef = useRef(false);
+  const pauseElapsedRef = useRef(0);
   const segmentKindRef = useRef(null);
   const urlsRef = useRef([]);
   const processedRef = useRef({ key: undefined, sourceLength: 0 });
   const preloadRef = useRef({ epoch: null, probed: new WeakSet(), cleanups: [] });
+  const backgroundStreamKeyRef = useRef(streamKey);
+  const exportUrlRef = useRef(null);
+  const exportRunRef = useRef(0);
+  const [backgroundIndex, setBackgroundIndex] = useState(pickBackgroundIndex);
   const [queue, setQueue] = useState([]);
   const [queueBuilt, setQueueBuilt] = useState(false);
   const [queueEpoch, setQueueEpoch] = useState(0);
@@ -106,16 +184,46 @@ function ReelPlayer({
   const [isMuted, setIsMuted] = useState(false);
   const [volume, setVolume] = useState(1);
   const [volumeOpen, setVolumeOpen] = useState(false);
+  const [preservePitch, setPreservePitch] = useState(true);
+  const [lastSpeaker, setLastSpeaker] = useState(DEFAULT_SPEAKER);
   const [segmentDurations, setSegmentDurations] = useState([]);
   const [pauseElapsed, setPauseElapsed] = useState(0);
   const [pauseTimerKey, setPauseTimerKey] = useState(0);
+  const [exportStatus, setExportStatus] = useState("idle");
+  const [exportUrl, setExportUrl] = useState(null);
+  const [exportError, setExportError] = useState(null);
+  const [exportAttempt, setExportAttempt] = useState(0);
 
   const elements = reel?.videoData?.sequence?.sequenceElements;
   const current = queue[index];
+  const exportBackground = REEL_BACKGROUND_KEYS[backgroundIndex] ?? "default";
+  const canExport = Boolean(
+    !streaming &&
+      !streamFailed &&
+      queueBuilt &&
+      queue.length > 0 &&
+      Array.isArray(elements) &&
+      elements.length > 0,
+  );
 
   useEffect(() => {
     onErrorRef.current = onError;
   }, [onError]);
+
+  // Keep the fixed 1.5× rate and pitch preference on the media element whenever
+  // the toggle changes, without touching playback position or play state.
+  useEffect(() => {
+    preservePitchRef.current = preservePitch;
+    applyPlaybackSettings(audioRef.current, preservePitch);
+  }, [preservePitch]);
+
+  // A new reel (streamKey change) picks a fresh random background; appending
+  // segments within the same stream or replaying keeps the chosen clip.
+  useEffect(() => {
+    if (backgroundStreamKeyRef.current === streamKey) return;
+    backgroundStreamKeyRef.current = streamKey;
+    setBackgroundIndex(pickBackgroundIndex());
+  }, [streamKey]);
 
   // Background video follows actual audio playback state and reacts to
   // reduced-motion preference changes without starting while paused.
@@ -144,6 +252,13 @@ function ReelPlayer({
     return undefined;
   }, []);
 
+  // When the selected background clip changes, keep the new video in sync
+  // with the current play state and reduced-motion preference.
+  const selectedBackground = REEL_BACKGROUNDS[backgroundIndex] ?? reelBackground;
+  useEffect(() => {
+    syncBackgroundVideo(backgroundRef.current, isPlayingRef.current);
+  }, [selectedBackground]);
+
   // Reconcile the playback queue with the reel elements. A new streamKey
   // builds the queue from scratch (revoking the previous object URLs); growth
   // within the same stream appends only new elements and leaves the current
@@ -168,6 +283,7 @@ function ReelPlayer({
       playIntentRef.current = true;
       setIndex(0);
       setCurrentTime(0);
+      setLastSpeaker(DEFAULT_SPEAKER);
       setSegmentDurations([]);
       setQueueEpoch((epoch) => epoch + 1);
     }
@@ -192,6 +308,7 @@ function ReelPlayer({
       urlsRef.current.push(url);
       built.push({
         kind: "voice",
+        speaker: normalizeSpeaker(content.speaker),
         transcription: content.transcription ?? "",
         words: content.wordSeqence?.wordSequenceElements ?? [],
         url,
@@ -306,6 +423,71 @@ function ReelPlayer({
     [],
   );
 
+  // Prefetch the rendered MP4 in the background as soon as the complete reel is
+  // known (after a streaming reel's done event). Restarts on a new streamKey,
+  // background or pitch toggle/retry, aborting any in-flight export, and keeps
+  // at most one object URL for the current reel.
+  useEffect(() => {
+    if (exportUrlRef.current) {
+      URL.revokeObjectURL(exportUrlRef.current);
+      exportUrlRef.current = null;
+    }
+    setExportUrl(null);
+    setExportError(null);
+
+    if (!canExport) {
+      setExportStatus("idle");
+      return undefined;
+    }
+
+    const runId = exportRunRef.current + 1;
+    exportRunRef.current = runId;
+    const controller = new AbortController();
+    let cancelled = false;
+    const isCurrent = () =>
+      !cancelled && exportRunRef.current === runId && !controller.signal.aborted;
+
+    setExportStatus("preparing");
+    exportReelMp4(reel, {
+      background: exportBackground,
+      speed: REEL_PLAYBACK_RATE,
+      preservePitch,
+      signal: controller.signal,
+    })
+      .then((blob) => {
+        if (!isCurrent()) return;
+        const url = URL.createObjectURL(blob);
+        if (!isCurrent()) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        exportUrlRef.current = url;
+        setExportUrl(url);
+        setExportStatus("ready");
+      })
+      .catch((error) => {
+        if (error?.name === "AbortError" || !isCurrent()) return;
+        setExportError(error?.message || "Could not export the reel.");
+        setExportStatus("error");
+      });
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [canExport, streamKey, exportBackground, preservePitch, exportAttempt, reel]);
+
+  // Release the prefetched MP4 object URL when the player unmounts.
+  useEffect(
+    () => () => {
+      if (exportUrlRef.current) {
+        URL.revokeObjectURL(exportUrlRef.current);
+        exportUrlRef.current = null;
+      }
+    },
+    [],
+  );
+
   // Drive the single <audio> element from the current queue entry. Depending
   // on the entry itself (not the queue array) means appending later segments
   // does not restart the segment that is already playing.
@@ -334,6 +516,7 @@ function ReelPlayer({
     if (!audio) return;
 
     audio.src = current.url;
+    applyPlaybackSettings(audio, preservePitchRef.current);
     if (!playIntentRef.current) {
       // Seeking while paused loads the target source without autoplay; the
       // pending offset is applied once metadata arrives.
@@ -347,38 +530,54 @@ function ReelPlayer({
     });
   }, [current, index]);
 
+  // Remember the latest speaking character so pause segments keep its portrait
+  // on stage; Peter is the default before any voice segment has played.
+  useEffect(() => {
+    if (current?.kind === "voice") {
+      setLastSpeaker(normalizeSpeaker(current.speaker));
+    }
+  }, [current]);
+
   // Presentation-only: drop the previous segment's duration until the new
   // source reports its metadata. Does not touch playback.
   useEffect(() => {
     setDuration(0);
   }, [current, index]);
 
-  // Pauses advance on a timer, not on media events.
+  // A pause segment's progress resets only when the segment itself or the
+  // pauseTimerKey changes (new segment, global seek, replay), never when the
+  // play/pause toggle is pressed on the same pause segment.
   useEffect(() => {
-    if (!current || current.kind !== "pause") return undefined;
-    const timer = setTimeout(
-      () => setIndex((previous) => previous + 1),
-      Math.max(current.duration, 0) * 1000,
-    );
-    return () => clearTimeout(timer);
+    pauseElapsedRef.current = 0;
+    setPauseElapsed(0);
   }, [current, index, pauseTimerKey]);
 
-  // Presentation-only: how far through a pause segment the timer is, for the
-  // global timeline. Playback advancement still comes from the timer above.
+  // Pauses advance on a pausable timer, not on media events. While playing it
+  // schedules the remaining time and updates progress; while paused it stops
+  // without losing the elapsed progress so Play resumes where Pause stopped.
   useEffect(() => {
-    if (!current || current.kind !== "pause") {
-      setPauseElapsed(0);
-      return undefined;
-    }
+    if (!current || current.kind !== "pause") return undefined;
     const total = Math.max(current.duration, 0);
-    setPauseElapsed(0);
+    if (!isPlaying) return undefined;
+    const already = Math.min(Math.max(pauseElapsedRef.current, 0), total);
     const startedAt = Date.now();
+    const timer = setTimeout(() => {
+      pauseElapsedRef.current = total;
+      setPauseElapsed(total);
+      setIndex((previous) => previous + 1);
+    }, Math.max(total - already, 0) * 1000);
     const interval = setInterval(() => {
-      const elapsed = Math.min((Date.now() - startedAt) / 1000, total);
+      const elapsed = Math.min(already + (Date.now() - startedAt) / 1000, total);
+      pauseElapsedRef.current = elapsed;
       setPauseElapsed(elapsed);
     }, 100);
-    return () => clearInterval(interval);
-  }, [current, index, pauseTimerKey]);
+    return () => {
+      clearTimeout(timer);
+      clearInterval(interval);
+      const elapsed = Math.min(already + (Date.now() - startedAt) / 1000, total);
+      pauseElapsedRef.current = elapsed;
+    };
+  }, [current, index, pauseTimerKey, isPlaying]);
 
   const effectiveDurations = queue.map((entry, segmentIndex) => {
     if (entry.kind === "pause") {
@@ -421,6 +620,7 @@ function ReelPlayer({
 
   function handlePlay() {
     if (segmentKindRef.current === "pause" && !playIntentRef.current) return;
+    applyPlaybackSettings(audioRef.current, preservePitchRef.current);
     isPlayingRef.current = true;
     setIsPlaying(true);
     syncBackgroundVideo(backgroundRef.current, true);
@@ -443,6 +643,7 @@ function ReelPlayer({
 
   function handleLoadedMetadata() {
     const audio = audioRef.current;
+    applyPlaybackSettings(audio, preservePitchRef.current);
     const value = audio?.duration;
     const nextDuration =
       typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
@@ -480,10 +681,22 @@ function ReelPlayer({
   }
 
   function handlePlayPause() {
+    if (!current) return;
+    if (current?.kind === "pause") {
+      // Pause segments have no media playback; toggle the reel timer and the
+      // background video without touching the <audio> element.
+      const next = !playIntentRef.current;
+      playIntentRef.current = next;
+      isPlayingRef.current = next;
+      setIsPlaying(next);
+      syncBackgroundVideo(backgroundRef.current, next);
+      return;
+    }
     const audio = audioRef.current;
     if (!audio) return;
     if (audio.paused) {
       playIntentRef.current = true;
+      applyPlaybackSettings(audio, preservePitchRef.current);
       startAudio(audio, {
         onBlocked: () => {
           stopPlaybackForFailure();
@@ -509,6 +722,13 @@ function ReelPlayer({
     } else {
       audio.muted = true;
     }
+  }
+
+  function handleTogglePreservePitch() {
+    const next = !preservePitch;
+    preservePitchRef.current = next;
+    setPreservePitch(next);
+    applyPlaybackSettings(audioRef.current, next);
   }
 
   function handleToggleMute() {
@@ -591,6 +811,7 @@ function ReelPlayer({
   function handleReplayReel() {
     const audio = audioRef.current;
     const first = queue[0];
+    applyPlaybackSettings(audio, preservePitchRef.current);
     pendingSeekRef.current = null;
     playIntentRef.current = true;
     setPauseElapsed(0);
@@ -623,8 +844,36 @@ function ReelPlayer({
     });
   }
 
+  function handleDownloadMp4() {
+    if (exportStatus === "preparing") return;
+    if (exportStatus === "ready" && exportUrl && exportUrlRef.current) {
+      const link = document.createElement("a");
+      link.href = exportUrl;
+      link.download = EXPORT_FILENAME;
+      link.rel = "noopener";
+      link.style.display = "none";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      return;
+    }
+    setExportAttempt((previous) => previous + 1);
+  }
+
+  const exportPreparing = exportStatus === "preparing";
+  const exportLabel = exportPreparing
+    ? "Preparing MP4…"
+    : exportStatus === "error"
+      ? "Retry MP4 download"
+      : "Download MP4";
+
   const activeWord =
     current && current.kind === "voice" ? activeWordIndex(current.words, currentTime) : -1;
+
+  const activeSpeaker =
+    current?.kind === "voice" ? normalizeSpeaker(current.speaker) : lastSpeaker;
+  const activeCharacter =
+    SPEAKER_CHARACTERS[activeSpeaker] ?? SPEAKER_CHARACTERS[DEFAULT_SPEAKER];
 
   const isVoice = current?.kind === "voice";
   // While the stream is open the queue may be caught up with the server, so
@@ -675,7 +924,7 @@ function ReelPlayer({
         <video
           ref={backgroundRef}
           className="reel-bg-video"
-          src={reelBackground}
+          src={selectedBackground}
           muted
           loop
           playsInline
@@ -683,13 +932,20 @@ function ReelPlayer({
           tabIndex={-1}
         />
         <div className="reel-scrim" aria-hidden="true" />
+        <img
+          key={activeSpeaker}
+          className="reel-character"
+          src={activeCharacter.image}
+          alt={`${activeCharacter.name} full-body portrait`}
+          draggable="false"
+        />
 
         <div className="reel-topbar">
           <span className="reel-username">
             <span className="reel-avatar" aria-hidden="true">
-              PG
+              {activeCharacter.initials}
             </span>
-            <span className="reel-username-text">peter.griffin</span>
+            <span className="reel-username-text">{activeCharacter.username}</span>
           </span>
           <span className="reel-top-meta">
             {isPlaying ? (
@@ -740,8 +996,8 @@ function ReelPlayer({
         ) : null}
 
         {queueBuilt && (isComplete || isEmpty || streamStopped) ? (
-          <div className="reel-endcard" role="status">
-            <p className="reel-endcard-text">
+          <div className="reel-endcard">
+            <p className="reel-endcard-text" role="status">
               {isEmpty
                 ? "No playable audio in this reel."
                 : streamStopped
@@ -751,13 +1007,45 @@ function ReelPlayer({
             {isComplete ? (
               <>
                 <p className="reel-endcard-title">That&apos;s a wrap!</p>
-                <button
-                  type="button"
-                  className="reel-btn reel-btn-primary"
-                  onClick={handleReplayReel}
-                >
-                  Replay reel
-                </button>
+                <div className="reel-endcard-actions">
+                  <button
+                    type="button"
+                    className="reel-btn reel-btn-primary"
+                    onClick={handleReplayReel}
+                  >
+                    Replay reel
+                  </button>
+                  <button
+                    type="button"
+                    className="reel-btn reel-btn-primary reel-download-btn"
+                    onClick={handleDownloadMp4}
+                    disabled={exportPreparing}
+                    aria-busy={exportPreparing}
+                    aria-label={exportLabel}
+                  >
+                    <svg
+                      className="reel-download-icon"
+                      viewBox="0 0 24 24"
+                      aria-hidden="true"
+                      focusable="false"
+                    >
+                      <path
+                        d="M12 4v10m0 0 4-4m-4 4-4-4M5 19h14"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                    <span>{exportLabel}</span>
+                  </button>
+                </div>
+                {exportStatus === "error" && exportError ? (
+                  <p className="reel-endcard-error" role="alert">
+                    {exportError}
+                  </p>
+                ) : null}
               </>
             ) : null}
           </div>
@@ -772,7 +1060,7 @@ function ReelPlayer({
                   className="reel-btn reel-btn-icon reel-ctrl-play"
                   onClick={handlePlayPause}
                   aria-label={isPlaying ? "Pause" : "Play"}
-                  disabled={!isVoice}
+                  disabled={!canMute}
                 >
                   {isPlaying ? (
                     <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -802,6 +1090,30 @@ function ReelPlayer({
                       strokeLinejoin="round"
                     />
                   </svg>
+                </button>
+
+                <button
+                  type="button"
+                  className={
+                    preservePitch
+                      ? "reel-btn reel-pitch-toggle reel-pitch-toggle-on"
+                      : "reel-btn reel-pitch-toggle"
+                  }
+                  onClick={handleTogglePreservePitch}
+                  aria-label="Preserve pitch"
+                  aria-pressed={preservePitch}
+                  title={
+                    preservePitch
+                      ? "1.5× playback, pitch preserved"
+                      : "1.5× playback, tape-speed pitch"
+                  }
+                >
+                  <span className="reel-pitch-rate" aria-hidden="true">
+                    1.5×
+                  </span>
+                  <span className="reel-pitch-label" aria-hidden="true">
+                    Pitch
+                  </span>
                 </button>
 
                 <div className={volumeOpen ? "reel-volume reel-volume-open" : "reel-volume"}>

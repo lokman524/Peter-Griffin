@@ -10,6 +10,7 @@ import org.petergriffin.backend.prompt.Prompt;
 import org.petergriffin.backend.sequence.SequenceElement;
 import org.petergriffin.backend.sequence.WordSeqence;
 import org.petergriffin.backend.sequence.WordSequenceElement;
+import org.petergriffin.backend.voice.Pause;
 import org.petergriffin.backend.voice.Voice;
 import org.petergriffin.backend.voice.VoiceClip;
 import org.petergriffin.backend.voice.VoiceService;
@@ -74,18 +75,23 @@ class ReelServiceTest {
                 Paths.get("").toAbsolutePath().normalize(),
                 storage.toAbsolutePath().normalize(),
                 "the storage directory must be different from the working directory");
-        when(dialogueService.GenerateDialogues(any())).thenReturn(List.of("Line one", "*TIME*", "Line two"));
-        synthesizeBatchInto(Map.of("Line one", "a.wav", "Line two", "b.wav"));
+        when(dialogueService.GenerateDialogues(any())).thenReturn(List.of("Line one?", "*TIME*", "Line two"));
+        synthesizeBatchInto(Map.of("Line one?", "a.wav", "Line two", "b.wav"));
 
         Reel reel = reelService.createReel(new Prompt("Photosynthesis converts light into chemical energy."));
 
         List<SequenceElement> elements = reel.getVideoData().getSequence().getSequenceElements();
-        assertEquals(3, elements.size(), "two lines plus one pause");
-        assertEquals("Line one", ((Voice) elements.get(0).getContent()).getTranscription());
+        assertEquals(4, elements.size(), "two lines, inline pause, and trailing floor pause");
+        assertEquals("Line one?", ((Voice) elements.get(0).getContent()).getTranscription());
         assertFalse(
                 elements.get(1).getContent() instanceof Voice,
                 "the pause must stay between the two lines");
         assertEquals("Line two", ((Voice) elements.get(2).getContent()).getTranscription());
+        assertFalse(
+                elements.get(3).getContent() instanceof Voice,
+                "a short reel must end with a filler pause");
+        assertEquals(53.2f, ((Pause) elements.get(3).getContent()).getDuration(), 0.01f,
+                "filler pause must cover the exact shortfall to 60s");
 
         List<Voice> voices = new ArrayList<>();
         int pauses = 0;
@@ -99,7 +105,7 @@ class ReelServiceTest {
         }
 
         assertEquals(2, voices.size(), "both audio files must be resolved from VOICE_STORAGE, not the CWD");
-        assertEquals(1, pauses);
+        assertEquals(2, pauses, "one inline pause plus the trailing floor pause");
         for (Voice voice : voices) {
             List<WordSequenceElement> words = voice.getWordSeqence().getWordSequenceElements();
             assertFalse(words.isEmpty(), "voice element " + voice.getTranscription() + " has no word timings");
@@ -108,6 +114,116 @@ class ReelServiceTest {
             }
             assertTrue(voice.getAudioData().length > 0);
         }
+    }
+
+    @Test
+    void speakerPrefixesAreStrippedForTtsAndPreservedOnVoices() throws Exception {
+        List<String> dialogues = List.of(
+                "PETER: Hey Stewie",
+                "stewie: What the deuce?",
+                "LOIS: Peter!",
+                "No prefix line?",
+                "*TIME TO THINK*",
+                "",
+                "PETER:");
+        when(dialogueService.GenerateDialogues(any())).thenReturn(dialogues);
+        synthesizeBatchInto(Map.of(
+                "Hey Stewie", "a.wav",
+                "What the deuce?", "b.wav",
+                "Peter!", "c.wav",
+                "No prefix line?", "d.wav"));
+
+        Reel reel = reelService.createReel(new Prompt("Explain photosynthesis."));
+
+        org.mockito.ArgumentCaptor<List<String>> ttsLines = org.mockito.ArgumentCaptor.forClass(List.class);
+        org.mockito.Mockito.verify(voiceService).synthesizeBatch(ttsLines.capture());
+        assertEquals(
+                List.of("Hey Stewie", "What the deuce?", "Peter!", "No prefix line?"),
+                ttsLines.getValue(),
+                "task: speaker labels must be stripped before reaching TTS");
+
+        List<SequenceElement> elements = reel.getVideoData().getSequence().getSequenceElements();
+        assertEquals(6, elements.size(), "four speaker lines, the inline pause, and the trailing floor pause");
+
+        Voice peter = (Voice) elements.get(0).getContent();
+        assertEquals("PETER", peter.getSpeaker());
+        assertEquals("Hey Stewie", peter.getTranscription());
+
+        Voice stewie = (Voice) elements.get(1).getContent();
+        assertEquals("STEWIE", stewie.getSpeaker());
+        assertEquals("What the deuce?", stewie.getTranscription());
+
+        Voice lois = (Voice) elements.get(2).getContent();
+        assertEquals("LOIS", lois.getSpeaker());
+        assertEquals("Peter!", lois.getTranscription());
+
+        Voice unnamed = (Voice) elements.get(3).getContent();
+        assertEquals("PETER", unnamed.getSpeaker(), "a line with no prefix defaults to PETER");
+        assertEquals("No prefix line?", unnamed.getTranscription());
+
+        assertFalse(elements.get(4).getContent() instanceof Voice, "the pause must stay in place");
+        assertFalse(elements.get(5).getContent() instanceof Voice, "a short reel ends with a filler pause");
+        assertEquals(51.4f, ((Pause) elements.get(5).getContent()).getDuration(), 0.01f);
+        assertEquals(dialogues, reel.getDialogues(), "Reel.dialogues stays the raw dialogue lines");
+        assertTrue(storageFiles().isEmpty(), "speaker lines must still clean up their artifacts");
+    }
+
+    @Test
+    void fullNameSpeakerAliasesAreStrippedAndMapped() throws Exception {
+        List<String> dialogues = List.of(
+                "PETER GRIFFIN: Hey Stewie",
+                "stewie griffin: What the deuce?",
+                "Lois Griffin: Peter!",
+                "Unknown Narrator: Once upon a time");
+        when(dialogueService.GenerateDialogues(any())).thenReturn(dialogues);
+        synthesizeBatchInto(Map.of(
+                "Hey Stewie", "a.wav",
+                "What the deuce?", "b.wav",
+                "Peter!", "c.wav",
+                "Unknown Narrator: Once upon a time", "d.wav"));
+
+        Reel reel = reelService.createReel(new Prompt("Explain photosynthesis."));
+
+        org.mockito.ArgumentCaptor<List<String>> ttsLines = org.mockito.ArgumentCaptor.forClass(List.class);
+        org.mockito.Mockito.verify(voiceService).synthesizeBatch(ttsLines.capture());
+        assertEquals(
+                List.of("Hey Stewie", "What the deuce?", "Peter!", "Unknown Narrator: Once upon a time"),
+                ttsLines.getValue(),
+                "full-name speaker aliases must be stripped before reaching TTS");
+
+        List<SequenceElement> elements = reel.getVideoData().getSequence().getSequenceElements();
+        assertEquals("PETER", ((Voice) elements.get(0).getContent()).getSpeaker());
+        assertEquals("Hey Stewie", ((Voice) elements.get(0).getContent()).getTranscription());
+        assertEquals("STEWIE", ((Voice) elements.get(1).getContent()).getSpeaker());
+        assertEquals("What the deuce?", ((Voice) elements.get(1).getContent()).getTranscription());
+        assertEquals("LOIS", ((Voice) elements.get(2).getContent()).getSpeaker());
+        assertEquals("Peter!", ((Voice) elements.get(2).getContent()).getTranscription());
+        Voice unknown = (Voice) elements.get(3).getContent();
+        assertEquals("PETER", unknown.getSpeaker(), "an unknown label defaults to PETER");
+        assertEquals("Unknown Narrator: Once upon a time", unknown.getTranscription(),
+                "an unknown label must leave the line text intact");
+        assertTrue(storageFiles().isEmpty(), "alias lines must still clean up their artifacts");
+    }
+
+    @Test
+    void trailingPauseCeilRoundingKeepsSixtySecondFloor() throws Exception {
+        when(dialogueService.GenerateDialogues(any())).thenReturn(List.of("Line one"));
+        doAnswer(invocation -> {
+            Files.write(storage.resolve("a.wav"), RIFF_HEADER);
+            // 59.986s + 0.01s would be 59.996s under nearest rounding; ceiling
+            // rounding must pad past the 60s floor instead.
+            return List.of(new VoiceClip("a.wav", wordSeqence(), 59.986f));
+        }).when(voiceService).synthesizeBatch(anyList());
+
+        Reel reel = reelService.createReel(new Prompt("Explain photosynthesis."));
+
+        List<SequenceElement> elements = reel.getVideoData().getSequence().getSequenceElements();
+        assertEquals(2, elements.size(), "one voice plus the trailing floor pause");
+        Pause filler = (Pause) elements.get(1).getContent();
+        double total = 59.986 + filler.getDuration();
+        assertTrue(filler.getDuration() >= 0.01f, "a non-trivial shortfall must be padded");
+        assertTrue(total >= 60.0,
+                "the padded reel timeline must be at least 60s, was " + total);
     }
 
     @Test
@@ -169,7 +285,7 @@ class ReelServiceTest {
         doAnswer(invocation -> {
             List<String> lines = invocation.getArgument(0);
             VoiceService.ClipConsumer consumer = invocation.getArgument(1);
-            assertEquals(List.of("Line one", "Line two"), lines, "blank and pause lines must not reach TTS");
+            assertEquals(List.of("Line one?", "Line two"), lines, "blank and pause lines must not reach TTS");
             Files.write(storage.resolve("a.wav"), RIFF_HEADER);
             consumer.accept(0, new VoiceClip("a.wav", wordSeqence()));
             Files.write(storage.resolve("b.wav"), RIFF_HEADER);
@@ -177,19 +293,19 @@ class ReelServiceTest {
             return null;
         }).when(voiceService).synthesizeBatchStream(anyList(), any());
 
-        List<String> dialogues = List.of("Line one", "*TIME*", "", "Line two");
+        List<String> dialogues = List.of("Line one?", "*TIME*", "", "Line two");
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         reelService.streamReel(dialogues, out);
 
         List<JsonNode> events = parseEvents(out.toByteArray());
-        assertEquals(5, events.size(), "dialogues + 3 segments + done");
+        assertEquals(6, events.size(), "dialogues + 3 segments + trailing floor pause + done");
         assertEquals("dialogues", events.get(0).path("type").asText());
-        assertEquals("Line one", events.get(0).path("dialogues").get(0).asText());
+        assertEquals("Line one?", events.get(0).path("dialogues").get(0).asText());
 
         assertEquals("segment", events.get(1).path("type").asText());
         assertEquals(0, events.get(1).path("index").asInt());
         JsonNode first = events.get(1).path("element").path("content");
-        assertEquals("Line one", first.path("transcription").asText());
+        assertEquals("Line one?", first.path("transcription").asText());
         assertFalse(first.path("audioData").asText().isEmpty(), "audioData must be base64 serialized");
         assertFalse(first.path("wordSeqence").path("wordSequenceElements").isEmpty());
 
@@ -202,32 +318,210 @@ class ReelServiceTest {
         assertEquals("Line two",
                 events.get(3).path("element").path("content").path("transcription").asText());
 
-        assertEquals("done", events.get(4).path("type").asText());
+        assertEquals("segment", events.get(4).path("type").asText());
+        assertEquals(3, events.get(4).path("index").asInt(), "trailing pause keeps indices contiguous");
+        JsonNode floorPause = events.get(4).path("element").path("content");
+        assertEquals("pause", floorPause.path("content").asText());
+        assertEquals(53.2f, (float) floorPause.path("duration").asDouble(), 0.01f);
+
+        assertEquals("done", events.get(5).path("type").asText());
         assertTrue(storageFiles().isEmpty(), "streamed artifacts must be deleted, found " + storageFiles());
     }
 
     @Test
-    void streamEmitsPausesBeforeAndAfterTheVoice() throws Exception {
+    void streamEmitsSpeakerMetadataAndStripsPrefixesBeforeTts() throws Exception {
+        doAnswer(invocation -> {
+            List<String> lines = invocation.getArgument(0);
+            VoiceService.ClipConsumer consumer = invocation.getArgument(1);
+            assertEquals(
+                    List.of("Hey Stewie?", "Hi Peter", "What the deuce?"),
+                    lines,
+                    "speaker prefixes must be stripped before TTS, blanks skipped");
+            Files.write(storage.resolve("a.wav"), RIFF_HEADER);
+            consumer.accept(0, new VoiceClip("a.wav", wordSeqence()));
+            Files.write(storage.resolve("b.wav"), RIFF_HEADER);
+            consumer.accept(1, new VoiceClip("b.wav", wordSeqence()));
+            Files.write(storage.resolve("c.wav"), RIFF_HEADER);
+            consumer.accept(2, new VoiceClip("c.wav", wordSeqence()));
+            return null;
+        }).when(voiceService).synthesizeBatchStream(anyList(), any());
+
+        List<String> dialogues = List.of(
+                "PETER: Hey Stewie?",
+                "*TIME TO THINK*",
+                "",
+                "lois: Hi Peter",
+                "STEWIE: What the deuce?");
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        reelService.streamReel(dialogues, out);
+
+        List<JsonNode> events = parseEvents(out.toByteArray());
+        assertEquals(7, events.size(), "dialogues + 4 segments + trailing floor pause + done");
+        assertEquals("PETER: Hey Stewie?", events.get(0).path("dialogues").get(0).asText(),
+                "dialogues event keeps the raw lines");
+
+        JsonNode first = events.get(1).path("element").path("content");
+        assertEquals(0, events.get(1).path("index").asInt());
+        assertEquals("PETER", first.path("speaker").asText());
+        assertEquals("Hey Stewie?", first.path("transcription").asText());
+
+        assertEquals(1, events.get(2).path("index").asInt());
+        assertEquals("pause", events.get(2).path("element").path("content").path("content").asText());
+
+        JsonNode lois = events.get(3).path("element").path("content");
+        assertEquals(2, events.get(3).path("index").asInt(), "the blank line must not shift indices");
+        assertEquals("LOIS", lois.path("speaker").asText());
+        assertEquals("Hi Peter", lois.path("transcription").asText());
+
+        JsonNode stewie = events.get(4).path("element").path("content");
+        assertEquals(3, events.get(4).path("index").asInt());
+        assertEquals("STEWIE", stewie.path("speaker").asText());
+        assertEquals("What the deuce?", stewie.path("transcription").asText());
+
+        assertEquals(4, events.get(5).path("index").asInt());
+        assertEquals("pause", events.get(5).path("element").path("content").path("content").asText());
+        assertEquals(52.3f,
+                (float) events.get(5).path("element").path("content").path("duration").asDouble(), 0.01f);
+
+        assertEquals("done", events.get(6).path("type").asText());
+        assertTrue(storageFiles().isEmpty(), "streamed speaker artifacts must be deleted");
+    }
+
+    @Test
+    void streamKeepsOnlyQuestionPausesAndDropsLeadingPause() throws Exception {
         doAnswer(invocation -> {
             VoiceService.ClipConsumer consumer = invocation.getArgument(1);
             Files.write(storage.resolve("a.wav"), RIFF_HEADER);
             consumer.accept(0, new VoiceClip("a.wav", wordSeqence()));
+            Files.write(storage.resolve("b.wav"), RIFF_HEADER);
+            consumer.accept(1, new VoiceClip("b.wav", wordSeqence()));
             return null;
         }).when(voiceService).synthesizeBatchStream(anyList(), any());
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        reelService.streamReel(List.of("*TIME*", "Line one", "*TIME*"), out);
+        reelService.streamReel(List.of("*TIME*", "Line one?", "*TIME*", "Line two"), out);
 
         List<JsonNode> events = parseEvents(out.toByteArray());
-        assertEquals(5, events.size());
+        assertEquals(6, events.size(), "dialogues + voice, pause, voice, filler + done");
         assertEquals(0, events.get(1).path("index").asInt());
-        assertEquals("pause", events.get(1).path("element").path("content").path("content").asText());
+        assertEquals("Line one?",
+                events.get(1).path("element").path("content").path("transcription").asText(),
+                "a leading pause has no preceding question and must be dropped");
         assertEquals(1, events.get(2).path("index").asInt());
-        assertEquals("Line one",
-                events.get(2).path("element").path("content").path("transcription").asText());
+        assertEquals("pause", events.get(2).path("element").path("content").path("content").asText());
+        assertEquals(5f,
+                (float) events.get(2).path("element").path("content").path("duration").asDouble(), 0.01f);
         assertEquals(2, events.get(3).path("index").asInt());
-        assertEquals("pause", events.get(3).path("element").path("content").path("content").asText());
-        assertEquals("done", events.get(4).path("type").asText());
+        assertEquals("Line two",
+                events.get(3).path("element").path("content").path("transcription").asText());
+        assertEquals(3, events.get(4).path("index").asInt());
+        assertEquals("pause", events.get(4).path("element").path("content").path("content").asText());
+        assertEquals(53.2f,
+                (float) events.get(4).path("element").path("content").path("duration").asDouble(), 0.01f);
+        assertEquals("done", events.get(5).path("type").asText());
+        assertTrue(storageFiles().isEmpty());
+    }
+
+    @Test
+    void pausesAreKeptOnlyAfterAudienceQuestions() throws Exception {
+        when(dialogueService.GenerateDialogues(any())).thenReturn(List.of(
+                "PETER: What do you think?",
+                "*TIME TO THINK*",
+                "STEWIE: I think it is great.",
+                "*TIME TO THINK*",
+                "LOIS: Me too",
+                "*TIME*"));
+        synthesizeBatchInto(Map.of(
+                "What do you think?", "a.wav",
+                "I think it is great.", "b.wav",
+                "Me too", "c.wav"));
+
+        Reel reel = reelService.createReel(new Prompt("Explain photosynthesis."));
+
+        List<SequenceElement> elements = reel.getVideoData().getSequence().getSequenceElements();
+        assertEquals(5, elements.size(), "three voices, one question pause, trailing floor pause");
+        assertEquals("What do you think?", ((Voice) elements.get(0).getContent()).getTranscription());
+        assertFalse(elements.get(1).getContent() instanceof Voice, "pause after a question is kept");
+        assertEquals(5f, ((Pause) elements.get(1).getContent()).getDuration(), 0.01f);
+        assertEquals("I think it is great.", ((Voice) elements.get(2).getContent()).getTranscription());
+        assertEquals("Me too", ((Voice) elements.get(3).getContent()).getTranscription(),
+                "pauses after statements must be dropped");
+        assertFalse(elements.get(4).getContent() instanceof Voice, "short reel ends with a filler pause");
+        assertEquals(52.3f, ((Pause) elements.get(4).getContent()).getDuration(), 0.01f);
+    }
+
+    @Test
+    void consecutivePausesAfterQuestionCollapseAcrossBlankLines() throws Exception {
+        when(dialogueService.GenerateDialogues(any())).thenReturn(List.of(
+                "PETER: Can you guess?",
+                "",
+                "*TIME TO THINK*",
+                "*TIME*",
+                "",
+                "*TIME*",
+                "LOIS: Nope"));
+        synthesizeBatchInto(Map.of("Can you guess?", "a.wav", "Nope", "b.wav"));
+
+        Reel reel = reelService.createReel(new Prompt("Explain photosynthesis."));
+
+        List<SequenceElement> elements = reel.getVideoData().getSequence().getSequenceElements();
+        assertEquals(4, elements.size(), "two voices, one collapsed question pause, trailing floor pause");
+        assertEquals("Can you guess?", ((Voice) elements.get(0).getContent()).getTranscription());
+        assertFalse(elements.get(1).getContent() instanceof Voice, "a blank line keeps the question pause");
+        assertEquals(5f, ((Pause) elements.get(1).getContent()).getDuration(), 0.01f);
+        assertEquals("Nope", ((Voice) elements.get(2).getContent()).getTranscription());
+        assertFalse(elements.get(3).getContent() instanceof Voice, "short reel ends with a filler pause");
+        assertEquals(53.2f, ((Pause) elements.get(3).getContent()).getDuration(), 0.01f);
+    }
+
+    @Test
+    void streamingMatchesNonStreamingPauseFilteringAndIndices() throws Exception {
+        List<String> dialogues = List.of(
+                "PETER: Hello there!",
+                "*TIME*",
+                "STEWIE: What do you think?",
+                "*TIME*",
+                "*TIME*",
+                "LOIS: I agree.");
+        synthesizeBatchInto(Map.of(
+                "Hello there!", "a.wav",
+                "What do you think?", "b.wav",
+                "I agree.", "c.wav"));
+        when(dialogueService.GenerateDialogues(any())).thenReturn(dialogues);
+
+        Reel reel = reelService.createReel(new Prompt("Explain photosynthesis."));
+        List<SequenceElement> elements = reel.getVideoData().getSequence().getSequenceElements();
+        assertEquals(5, elements.size(), "three voices, one question pause, trailing floor pause");
+
+        doAnswer(invocation -> {
+            VoiceService.ClipConsumer consumer = invocation.getArgument(1);
+            String[] files = {"a.wav", "b.wav", "c.wav"};
+            for (int i = 0; i < files.length; i++) {
+                Files.write(storage.resolve(files[i]), RIFF_HEADER);
+                consumer.accept(i, new VoiceClip(files[i], wordSeqence()));
+            }
+            return null;
+        }).when(voiceService).synthesizeBatchStream(anyList(), any());
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        reelService.streamReel(dialogues, out);
+        List<JsonNode> events = parseEvents(out.toByteArray());
+        assertEquals(7, events.size(), "dialogues + 5 segments + done");
+        for (int i = 0; i < elements.size(); i++) {
+            JsonNode segment = events.get(i + 1);
+            assertEquals("segment", segment.path("type").asText());
+            assertEquals(i, segment.path("index").asInt(), "stream indices must be contiguous");
+            Object expected = elements.get(i).getContent();
+            JsonNode content = segment.path("element").path("content");
+            if (expected instanceof Voice voice) {
+                assertEquals(voice.getTranscription(), content.path("transcription").asText());
+                assertEquals(voice.getSpeaker(), content.path("speaker").asText());
+            } else {
+                assertEquals("pause", content.path("content").asText());
+                assertEquals(((Pause) expected).getDuration(), (float) content.path("duration").asDouble(), 0.01f);
+            }
+        }
+        assertEquals("done", events.get(6).path("type").asText());
         assertTrue(storageFiles().isEmpty());
     }
 
@@ -285,6 +579,104 @@ class ReelServiceTest {
                 () -> reelService.streamReel(List.of("Line one"), disconnectAfterDialogues));
         assertTrue(thrown.getMessage().contains("client disconnected"));
         assertTrue(storageFiles().isEmpty(), "a disconnect must still delete streamed artifacts");
+    }
+
+    @Test
+    void shortReelGetsTrailingPauseToReachSixtySeconds() throws Exception {
+        when(dialogueService.GenerateDialogues(any())).thenReturn(List.of("Line one"));
+        doAnswer(invocation -> {
+            Files.write(storage.resolve("a.wav"), RIFF_HEADER);
+            return List.of(new VoiceClip("a.wav", wordSeqence(), 12.5f));
+        }).when(voiceService).synthesizeBatch(anyList());
+
+        Reel reel = reelService.createReel(new Prompt("Explain photosynthesis."));
+
+        List<SequenceElement> elements = reel.getVideoData().getSequence().getSequenceElements();
+        assertEquals(2, elements.size(), "one voice plus the trailing floor pause");
+        assertEquals("Line one", ((Voice) elements.get(0).getContent()).getTranscription());
+        Pause filler = (Pause) elements.get(1).getContent();
+        assertEquals(47.5f, filler.getDuration(), 0.01f, "filler pause must equal the shortfall");
+        assertEquals(60.0, 12.5 + filler.getDuration(), 0.01,
+                "the full reel timeline must reach 60 seconds");
+    }
+
+    @Test
+    void reelMeetingSixtySecondsGetsNoExtraPause() throws Exception {
+        when(dialogueService.GenerateDialogues(any())).thenReturn(List.of("Line one", "Line two"));
+        doAnswer(invocation -> {
+            List<String> lines = invocation.getArgument(0);
+            List<VoiceClip> clips = new ArrayList<>();
+            for (int i = 0; i < lines.size(); i++) {
+                String filename = (i == 0 ? "a.wav" : "b.wav");
+                Files.write(storage.resolve(filename), RIFF_HEADER);
+                clips.add(new VoiceClip(filename, wordSeqence(), 30f));
+            }
+            return clips;
+        }).when(voiceService).synthesizeBatch(anyList());
+
+        Reel reel = reelService.createReel(new Prompt("Explain photosynthesis."));
+
+        List<SequenceElement> elements = reel.getVideoData().getSequence().getSequenceElements();
+        assertEquals(2, elements.size(), "a reel that already meets 60s must not be padded");
+        assertTrue(elements.get(0).getContent() instanceof Voice);
+        assertTrue(elements.get(1).getContent() instanceof Voice);
+    }
+
+    @Test
+    void emptyReelIsNotPadded() throws Exception {
+        when(dialogueService.GenerateDialogues(any())).thenReturn(List.of("", "   ", "PETER:"));
+
+        Reel reel = reelService.createReel(new Prompt("Explain photosynthesis."));
+
+        assertTrue(reel.getVideoData().getSequence().getSequenceElements().isEmpty(),
+                "an empty reel has no timeline to pad");
+        org.mockito.Mockito.verify(voiceService, org.mockito.Mockito.never()).synthesizeBatch(anyList());
+    }
+
+    @Test
+    void streamFloorIsEmittedAsTrailingSegmentBeforeDoneWithContiguousIndices() throws Exception {
+        doAnswer(invocation -> {
+            VoiceService.ClipConsumer consumer = invocation.getArgument(1);
+            Files.write(storage.resolve("a.wav"), RIFF_HEADER);
+            consumer.accept(0, new VoiceClip("a.wav", wordSeqence(), 31.25f));
+            Files.write(storage.resolve("b.wav"), RIFF_HEADER);
+            consumer.accept(1, new VoiceClip("b.wav", wordSeqence(), 20f));
+            return null;
+        }).when(voiceService).synthesizeBatchStream(anyList(), any());
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        reelService.streamReel(List.of("Line one", "Line two"), out);
+
+        List<JsonNode> events = parseEvents(out.toByteArray());
+        assertEquals(5, events.size(), "dialogues + 2 voices + trailing floor pause + done");
+        assertEquals(0, events.get(1).path("index").asInt());
+        assertEquals(1, events.get(2).path("index").asInt());
+        assertEquals(2, events.get(3).path("index").asInt(), "trailing pause uses the next index");
+        JsonNode pause = events.get(3).path("element").path("content");
+        assertEquals("pause", pause.path("content").asText());
+        assertEquals(8.75f, (float) pause.path("duration").asDouble(), 0.01f);
+        assertEquals("done", events.get(4).path("type").asText());
+        assertTrue(storageFiles().isEmpty());
+    }
+
+    @Test
+    void streamReelMeetingSixtySecondsHasNoTrailingPause() throws Exception {
+        doAnswer(invocation -> {
+            VoiceService.ClipConsumer consumer = invocation.getArgument(1);
+            Files.write(storage.resolve("a.wav"), RIFF_HEADER);
+            consumer.accept(0, new VoiceClip("a.wav", wordSeqence(), 60f));
+            return null;
+        }).when(voiceService).synthesizeBatchStream(anyList(), any());
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        reelService.streamReel(List.of("Line one"), out);
+
+        List<JsonNode> events = parseEvents(out.toByteArray());
+        assertEquals(3, events.size(), "dialogues + one segment + done, no filler");
+        assertEquals(0, events.get(1).path("index").asInt());
+        assertEquals("Line one",
+                events.get(1).path("element").path("content").path("transcription").asText());
+        assertEquals("done", events.get(2).path("type").asText());
     }
 
     private List<JsonNode> parseEvents(byte[] body) throws IOException {

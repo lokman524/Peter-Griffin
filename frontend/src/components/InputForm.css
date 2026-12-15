@@ -1,16 +1,37 @@
 /*
- * Composer — "Script desk" card. Scoped under `.composer`; all globals,
- * tokens and utilities live in `src/styles/global.css`.
+ * Composer — the Quahog script desk cue sheet. Scoped under `.composer`;
+ * tokens and base utilities live in `src/styles/global.css`.
  */
 
 .composer {
   position: relative;
-  padding: clamp(20px, 3vw, var(--sp-6));
+  overflow: hidden;
+  padding: clamp(38px, 4.2vw, 48px) clamp(18px, 3vw, 32px) clamp(22px, 3vw, 32px);
   color: var(--ink-text);
-  background: var(--cream-100);
-  border: 2px solid var(--ink-text);
-  border-radius: var(--r-md);
-  box-shadow: var(--shadow-sticker);
+  background-color: var(--paper);
+  background-image: repeating-linear-gradient(
+    180deg,
+    transparent 0 31px,
+    rgba(10, 143, 216, 0.08) 31px 32px
+  );
+  border: 4px solid var(--ink-950);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-card);
+}
+
+/* Clapperboard stripe along the top edge of the cue sheet */
+.composer-clapper {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 20px;
+  background: repeating-linear-gradient(
+    -55deg,
+    var(--ink-950) 0 12px,
+    var(--fg-yellow) 12px 24px
+  );
+  border-bottom: 3px solid var(--ink-950);
 }
 
 /* Header */
@@ -18,44 +39,35 @@
   margin-bottom: var(--sp-5);
 }
 
-.composer-overline {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-2);
-  margin: 0 0 var(--sp-2);
-  font-family: var(--font-mono);
-  font-size: 0.75rem;
-  font-weight: 700;
-  letter-spacing: var(--tracking-overline);
-  text-transform: uppercase;
-  color: var(--teal-ink);
-}
-
-.composer-overline::before {
-  content: "";
-  width: 9px;
-  height: 9px;
-  flex: none;
-  background: var(--tomato);
-  border: 2px solid var(--ink-text);
-  transform: rotate(45deg);
-}
-
 .composer-title {
   margin: 0 0 var(--sp-2);
   font-family: var(--font-display);
-  font-weight: var(--weight-display);
-  font-size: clamp(1.5rem, 3vw, 2rem);
-  line-height: 1.05;
-  letter-spacing: var(--tracking-display);
-  color: var(--ink-text);
+  font-weight: 400;
+  font-size: clamp(1.55rem, 2.9vw, 2.05rem);
+  line-height: 1.06;
+  letter-spacing: 0.02em;
+  color: var(--ink-950);
+}
+
+.composer-title-mark {
+  display: inline;
+  padding: 0 4px;
+  margin-left: -4px;
+  background: linear-gradient(
+    180deg,
+    transparent 0 56%,
+    var(--fg-yellow) 56% 94%,
+    transparent 94%
+  );
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 
 .composer-sub {
   margin: 0;
-  max-width: 46ch;
+  max-width: 48ch;
   color: var(--ink-muted);
-  font-size: var(--text-small);
+  font-size: 0.92rem;
   line-height: 1.5;
 }
 
@@ -75,22 +87,22 @@
 .composer-label {
   margin: 0;
   font-weight: 700;
+  font-size: 0.95rem;
   color: var(--ink-text);
 }
 
 .composer-textarea {
   width: 100%;
-  min-height: 180px;
+  min-height: 176px;
   padding: var(--sp-3) var(--sp-4);
   resize: vertical;
   font-family: var(--font-body);
   font-size: var(--text-body);
   line-height: var(--leading-body);
   color: var(--ink-text);
-  background: var(--cream-200);
-  border: 2px solid var(--ink-500);
-  border-radius: var(--r-sm);
-  box-shadow: inset 2px 2px 0 rgba(26, 22, 37, 0.12);
+  background: #fffdf6;
+  border: 3px solid var(--ink-950);
+  border-radius: 10px;
   transition: border-color var(--dur-base) var(--ease),
     background-color var(--dur-base) var(--ease);
 }
@@ -101,12 +113,12 @@
 }
 
 .composer-textarea:hover {
-  border-color: var(--ink-text);
+  background: #fff;
 }
 
 .composer-textarea:focus {
-  border-color: var(--ink-text);
-  background: var(--cream-100);
+  background: #fff;
+  border-color: var(--ink-950);
 }
 
 .composer-textarea[aria-invalid="true"] {
@@ -124,7 +136,7 @@
 .field-hint {
   margin: 0;
   color: var(--ink-muted);
-  font-size: var(--text-small);
+  font-size: 0.82rem;
   line-height: 1.45;
 }
 
@@ -132,12 +144,12 @@
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   font-size: 0.78rem;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--ink-muted);
   white-space: nowrap;
 }
 
-/* Example chips */
+/* Example scene starters — paper tickets with ink outlines */
 .examples {
   display: flex;
   flex-wrap: wrap;
@@ -147,13 +159,11 @@
 
 .examples-label {
   flex: 1 0 100%;
-  margin: 0 0 var(--sp-1);
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
+  margin: 0 0 2px;
+  font-family: var(--font-body);
   font-weight: 700;
-  letter-spacing: var(--tracking-overline);
-  text-transform: uppercase;
-  color: var(--ink-muted);
+  font-size: 0.86rem;
+  color: var(--ink-text);
 }
 
 .chip {
@@ -163,29 +173,29 @@
   min-height: 44px;
   padding: var(--sp-2) var(--sp-3);
   font-family: var(--font-body);
-  font-size: var(--text-small);
+  font-size: 0.82rem;
   font-weight: 700;
-  line-height: 1.25;
+  line-height: 1.28;
   text-align: left;
   color: var(--ink-text);
-  background: var(--cream-200);
-  border: 2px solid var(--ink-text);
+  background: var(--cream-100);
+  border: 2px solid var(--ink-950);
   border-radius: var(--r-pill);
-  box-shadow: 2px 2px 0 rgba(26, 22, 37, 0.35);
+  box-shadow: 3px 3px 0 var(--ink-950);
   overflow-wrap: anywhere;
   transition: transform var(--dur-fast) var(--ease),
     box-shadow var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
 }
 
 .chip:hover {
-  background: var(--mustard);
-  box-shadow: 3px 3px 0 var(--ink-text);
+  background: var(--fg-yellow);
+  box-shadow: 4px 4px 0 var(--ink-950);
   transform: translate(-1px, -1px);
 }
 
 .chip:active {
   transform: translate(1px, 1px);
-  box-shadow: none;
+  box-shadow: 1px 1px 0 var(--ink-950);
 }
 
 /* PDF dropzone */
@@ -199,25 +209,25 @@
   display: flex;
   align-items: center;
   gap: var(--sp-3);
-  min-height: 84px;
+  min-height: 88px;
   padding: var(--sp-4);
   cursor: pointer;
   background: var(--cream-200);
-  border: 2px dashed var(--ink-500);
+  border: 3px dashed var(--ink-text);
   border-radius: var(--r-md);
   transition: border-color var(--dur-base) var(--ease),
     background-color var(--dur-base) var(--ease);
 }
 
 .dropzone:hover {
-  border-color: var(--ink-text);
+  border-color: var(--ink-950);
   background: var(--cream-100);
 }
 
 .dropzone:focus-within {
-  outline: 2px solid var(--focus-on-light);
+  outline: 3px solid var(--ink-950);
   outline-offset: 2px;
-  box-shadow: 0 0 0 5px var(--focus);
+  box-shadow: 0 0 0 6px var(--fg-yellow);
 }
 
 .dropzone input.sr-only:focus-visible {
@@ -227,22 +237,22 @@
 
 .dropzone-wrap.is-dragging .dropzone {
   border-style: solid;
-  border-color: var(--teal-ink);
-  background: var(--cream-100);
-  box-shadow: inset 0 0 0 3px var(--teal-ink);
+  border-color: var(--ink-950);
+  background: var(--fg-yellow);
+  box-shadow: inset 0 0 0 2px var(--ink-950);
 }
 
 .dropzone-icon {
   display: grid;
   place-items: center;
   flex: none;
-  width: 42px;
-  height: 42px;
-  color: var(--ink-text);
-  background: var(--mustard);
-  border: 2px solid var(--ink-text);
-  border-radius: var(--r-sm);
-  transform: rotate(-3deg);
+  width: 44px;
+  height: 44px;
+  color: var(--ink-950);
+  background: var(--fg-yellow);
+  border: 2.5px solid var(--ink-950);
+  border-radius: 10px;
+  transform: rotate(-4deg);
 }
 
 .dropzone-icon svg {
@@ -271,7 +281,7 @@
 }
 
 .dropzone-note {
-  font-size: var(--text-small);
+  font-size: 0.82rem;
   line-height: 1.45;
   color: var(--ink-muted);
 }
@@ -283,17 +293,17 @@
   gap: var(--sp-2);
   max-width: 100%;
   padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-3);
-  background: var(--mustard);
-  border: 2px solid var(--ink-text);
+  background: var(--fg-yellow);
+  border: 2.5px solid var(--ink-950);
   border-radius: var(--r-pill);
-  box-shadow: 3px 3px 0 rgba(26, 22, 37, 0.35);
+  box-shadow: 3px 3px 0 var(--ink-950);
 }
 
 .file-chip-icon {
   flex: none;
   width: 18px;
   height: 18px;
-  color: var(--ink-text);
+  color: var(--ink-950);
 }
 
 .file-chip-name {
@@ -303,9 +313,9 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono);
-  font-size: var(--text-small);
-  font-weight: 700;
-  color: var(--ink-text);
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--ink-950);
 }
 
 .file-chip-remove {
@@ -316,9 +326,9 @@
   width: 44px;
   height: 44px;
   padding: 0;
-  color: var(--ink-text);
+  color: var(--ink-950);
   background: var(--cream-100);
-  border: 2px solid var(--ink-text);
+  border: 2.5px solid var(--ink-950);
   border-radius: var(--r-pill);
   transition: background-color var(--dur-fast) var(--ease);
 }
@@ -341,29 +351,46 @@
   line-height: 1.45;
   color: var(--error-ink);
   background: var(--error-bg);
-  border: 2px solid var(--error-edge);
-  border-left-width: 8px;
-  border-radius: var(--r-sm);
-  box-shadow: 3px 3px 0 rgba(179, 38, 30, 0.35);
+  border: 3px solid var(--error-edge);
+  border-radius: 10px;
+  box-shadow: 4px 4px 0 var(--error-edge);
   overflow-wrap: anywhere;
 }
 
 /* Primary CTA */
-.composer-cta {
+.composer .composer-cta {
   width: 100%;
-  min-height: 52px;
+  min-height: 56px;
   padding: var(--sp-3) var(--sp-5);
-  font-size: 1.05rem;
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: 1.32rem;
+  line-height: 1;
+  letter-spacing: 0.02em;
   color: var(--ink-950);
-  background: var(--tomato);
-  border-color: var(--ink-text);
-  border-radius: var(--r-sm);
+  background: var(--fg-yellow);
+  border: 3px solid var(--ink-950);
+  border-radius: 12px;
+  box-shadow: 5px 5px 0 var(--ink-950);
 }
 
-.composer-cta:disabled {
+.composer .composer-cta:hover:not(:disabled) {
+  background: var(--fg-orange);
+  color: var(--ink-950);
+  transform: translate(-2px, -2px);
+  box-shadow: 7px 7px 0 var(--ink-950);
+}
+
+.composer .composer-cta:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: 2px 2px 0 var(--ink-950);
+}
+
+.composer .composer-cta:disabled {
   color: var(--ink-muted);
   background: var(--cream-200);
   border-color: var(--ink-muted);
+  box-shadow: none;
   opacity: 1;
 }
 
@@ -374,11 +401,11 @@
   fill: currentColor;
 }
 
-/* Focus rings on the cream paper surface: dark outer ring + mustard inner ring */
+/* Focus rings on the cream paper surface: ink outer ring + yellow halo */
 .composer :is(a, button, input:not(.sr-only), textarea, select):focus-visible {
-  outline: 2px solid var(--focus-on-light);
+  outline: 3px solid var(--ink-950);
   outline-offset: 2px;
-  box-shadow: 0 0 0 5px var(--focus);
+  box-shadow: 0 0 0 6px var(--fg-yellow);
 }
 
 /* Hover/active translates stop under reduced motion (static feedback remains). */
@@ -391,11 +418,12 @@
 
 @media (max-width: 480px) {
   .composer {
-    padding: var(--sp-4);
+    padding: 38px var(--sp-4) var(--sp-4);
+    box-shadow: 5px 5px 0 var(--ink-950);
   }
 
   .composer-textarea {
-    min-height: 140px;
+    min-height: 144px;
   }
 
   .dropzone {

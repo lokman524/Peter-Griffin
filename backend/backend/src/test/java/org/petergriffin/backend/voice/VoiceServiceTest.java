@@ -60,6 +60,7 @@ class VoiceServiceTest {
         VoiceClip clip = voiceService.synthesize("Hello there.");
 
         assertTrue(clip.getFilename().endsWith(".wav"), "filename was: " + clip.getFilename());
+        assertEquals(0.9f, clip.getDuration(), 0.0001f, "duration must come from the TTS response");
         Path resolved = voiceService.resolve(clip.getFilename());
         assertEquals(
                 storage.toAbsolutePath().normalize().resolve(clip.getFilename()),
@@ -121,12 +122,36 @@ class VoiceServiceTest {
         assertArrayEquals(second, Files.readAllBytes(voiceService.resolve(clips.get(1).getFilename())));
         assertEquals(2, clips.get(0).getWordSeqence().getWordSequenceElements().size());
         assertEquals("Hello", clips.get(0).getWordSeqence().getWordSequenceElements().get(0).getWord());
+        assertEquals(0.9f, clips.get(0).getDuration(), 0.0001f, "batch duration must be parsed");
+        assertEquals(0.9f, clips.get(1).getDuration(), 0.0001f, "batch duration must be parsed per result");
 
         ArgumentCaptor<Object> requestBody = ArgumentCaptor.forClass(Object.class);
         verify(restTemplate).postForObject(eq(SYNTHESIZE_BATCH_URL), requestBody.capture(), eq(Map.class));
         assertEquals(
                 List.of("First line.", "Second line."),
                 ((Map<?, ?>) requestBody.getValue()).get("lines"));
+    }
+
+    @Test
+    void batchParsesPerResultDurationsAndDefaultsMissingToZero(@TempDir Path storage) throws Exception {
+        byte[] audio = riffBytes();
+        Map<String, Object> first = ttsResponse(audio);
+        first.put("duration", 1.25);
+        Map<String, Object> second = ttsResponse(audio);
+        second.remove("duration");
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("results", List.of(first, second));
+
+        RestTemplate restTemplate = mock(RestTemplate.class);
+        when(restTemplate.postForObject(eq(SYNTHESIZE_BATCH_URL), any(), eq(Map.class)))
+                .thenReturn(body);
+        VoiceService voiceService = new VoiceService(restTemplate, VOICE_URL, storage.toString());
+
+        List<VoiceClip> clips = voiceService.synthesizeBatch(List.of("First line.", "Second line."));
+
+        assertEquals(1.25f, clips.get(0).getDuration(), 0.0001f);
+        assertEquals(0f, clips.get(1).getDuration(), 0.0001f,
+                "a result without duration must default to 0");
     }
 
     @Test
@@ -199,6 +224,8 @@ class VoiceServiceTest {
             assertArrayEquals(second, Files.readAllBytes(voiceService.resolve(clips.get(1).getFilename())));
             assertEquals(2, clips.get(0).getWordSeqence().getWordSequenceElements().size());
             assertEquals("Hello", clips.get(0).getWordSeqence().getWordSequenceElements().get(0).getWord());
+            assertEquals(0.9f, clips.get(0).getDuration(), 0.0001f, "stream duration must be parsed");
+            assertEquals(0.9f, clips.get(1).getDuration(), 0.0001f, "stream duration must be parsed per event");
 
             Map<?, ?> request = MAPPER.readValue(capturedBody.get(), Map.class);
             assertEquals(List.of("First line.", "Second line."), request.get("lines"));

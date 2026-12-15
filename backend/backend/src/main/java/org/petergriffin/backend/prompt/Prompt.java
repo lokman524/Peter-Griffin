@@ -10,12 +10,28 @@ public class Prompt {
 
     /** Appended to the user's content before it reaches the dialogue service. */
     private static final String CONTENT_WRAPPER =
-            "The Above is the content of a notebook from a coursework provided by a fellow student. Please act as a cool teacher and give me a series of dialogues to test the knowledge of the student of the note. The dialogue structure will be as follow: 'Welcome to the [Quiz title (e.g AP Economics)] Quiz.' / 'This quiz is to [target of the quiz]' / 'Question one, [Insert Question Here] / *TIME TO THINK*  / 'The answer is [Answer to the question], [short elaboration of the answer] ... The dialogues should be outputed in a text seperated by /. Above there should be sections of [*TIME TO THINK*] to indicate when should the student start thinking the question There should be 5 questions in total, Below is some ground rules to be followed:" +
-            "Do NOT use action words like *throws up* or *pulls out a gun*" +
-            "Do not use excessive punctuation";
+            "\n\nTurn the notes above into a short, natural Family Guy-style conversation about the topic. " +
+            "Peter Griffin must be one of the speakers, and the other speaker must be either Stewie or Lois " +
+            "(pick whichever fits best; do not include any other characters). " +
+            "Write each line as 'SPEAKER: dialogue text' where SPEAKER is exactly PETER, STEWIE or LOIS in uppercase. " +
+            "Output only the dialogue lines separated by '/'. " +
+            "Pauses are rare: a pause line '*TIME TO THINK*' is allowed ONLY immediately after a line that directly asks " +
+            "the audience a question (for example 'What do you think?' or 'Can you guess?'); any line containing '*' becomes a pause. " +
+            "Such audience questions must end with a question mark '?'. " +
+            "Allow at most one pause line '*TIME TO THINK*' immediately after such a question, and never place a pause " +
+            "after statements, greetings, answers, or ordinary character-to-character back-and-forth. " +
+            "If the conversation never directly asks the audience a question, include no pause lines. " +
+            "Keep lines concise so they are easy to voice, and add natural Family Guy flavour or catchphrases where appropriate " +
+            "(for example 'Hey Stewie', 'Lois!', 'What the deuce?', 'Freakin' sweet') without overdoing it. " +
+            "The voiced conversation must last at least 60 seconds: write at least 16 concise dialogue lines " +
+            "(roughly 180+ words total) without filler repetition. " +
+            "Below are some ground rules to be followed: " +
+            "Do NOT use action words like *throws up* or *pulls out a gun*. " +
+            "Do not use excessive punctuation.";
 
     /** Sentence used when a caller does not supply prompt settings. */
-    private static final String DEFAULT_SETTINGS = "You are a assistance in generating short form videos";
+    private static final String DEFAULT_SETTINGS =
+            "You are a helpful assistant that writes short, natural Family Guy-style conversations for short form videos.";
 
     private String promptContent;
     private String promptSettings;

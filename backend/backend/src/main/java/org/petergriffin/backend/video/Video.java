@@ -26,8 +26,18 @@ public class Video {
     }
 
     public void addPauseToSequence(){
+        addPauseToSequence(new Pause());
+    }
+
+    public void addPauseToSequence(float duration){
+        Pause pause = new Pause();
+        pause.setDuration(duration);
+        addPauseToSequence(pause);
+    }
+
+    public void addPauseToSequence(Pause pause){
         sequence.addToSequenceElement(new SequenceElement<Pause>(
-                new Pause()));
+                pause));
     }
 
     public Sequence getSequence() {

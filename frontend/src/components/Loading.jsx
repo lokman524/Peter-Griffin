@@ -1,3 +1,4 @@
+import logoImage from "../assets/characters/family-guy-logo.png";
 import "./Loading.css";
 
 function Loading({ elapsedSeconds = 0 }) {
@@ -9,39 +10,41 @@ function Loading({ elapsedSeconds = 0 }) {
             <span className="test-card-lamp-dot" />
             On Air
           </span>
-          <span className="test-card-channel">CH 01 &middot; Test card</span>
+          <span className="test-card-channel">CH 5 &middot; Quahog</span>
         </div>
 
         <div className="test-card-screen">
           <div className="test-card-bars">
+            <span className="test-card-bar test-card-bar-blue" />
             <span className="test-card-bar test-card-bar-cream" />
-            <span className="test-card-bar test-card-bar-mustard" />
-            <span className="test-card-bar test-card-bar-tomato" />
+            <span className="test-card-bar test-card-bar-yellow" />
+            <span className="test-card-bar test-card-bar-grass" />
+            <span className="test-card-bar test-card-bar-orange" />
+            <span className="test-card-bar test-card-bar-red" />
             <span className="test-card-bar test-card-bar-teal" />
-            <span className="test-card-bar test-card-bar-ink" />
-            <span className="test-card-bar test-card-bar-cream" />
-            <span className="test-card-bar test-card-bar-mustard" />
           </div>
           <div className="test-card-sweep" />
           <div className="test-card-scanlines" />
           <div className="test-card-center">
-            <span className="test-card-kicker">Please stand by</span>
-            <p className="test-card-title">Tuning in&hellip;</p>
+            <img
+              className="test-card-logo"
+              src={logoImage}
+              alt=""
+              width="3840"
+              height="2160"
+            />
+            <p className="test-card-title">Please stand by</p>
+            <span className="test-card-sub">Quahog Cable Access is taping your reel</span>
           </div>
         </div>
 
         <div className="test-card-bottom">
-          <span className="test-card-elapsed" aria-hidden="true">
-            {elapsedSeconds}s elapsed
-          </span>
+          <span className="test-card-elapsed">{elapsedSeconds}s elapsed</span>
         </div>
       </div>
 
       <p className="loading-status">
-        Generating your reel. This usually takes 1&ndash;3 minutes.
-      </p>
-      <p className="loading-helper">
-        Writing dialogue, voicing lines, and aligning captions.
+        Peter and the gang are recording your reel. This usually takes less than 1 minute.
       </p>
       <p className="loading-note">
         You can keep writing; resubmitting cancels the current run.
