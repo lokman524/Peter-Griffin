@@ -74,10 +74,32 @@ services:
       - VOICE_READ_TIMEOUT_MS=${VOICE_READ_TIMEOUT_MS:-300000}
       # Dedicated read timeout for the TTS /render_reel MP4 export call.
       - EXPORT_READ_TIMEOUT_MS=${EXPORT_READ_TIMEOUT_MS:-300000}
+      # LLM provider selection (default OpenCode Go). Aliases: openai-compatible,
+      # claude, google, azure. Only the active provider's key is required.
+      - LLM_PROVIDER=${LLM_PROVIDER:-opencode}
+      - LLM_MAX_TOKENS=${LLM_MAX_TOKENS:-2048}
       - OPENCODE_API_KEY=${OPENCODE_API_KEY:-}
       - OPENCODE_CHAT_URL=${OPENCODE_CHAT_URL:-https://opencode.ai/inference/go/openai/v1/chat/completions}
       - OPENCODE_MODEL=${OPENCODE_MODEL:-deepseek-v4.1-flash}
       - OPENCODE_USER_AGENT=${OPENCODE_USER_AGENT:-peter-griffin/1.0}
+      # Shared LLM transport timeouts (defaults match application.properties).
+      - OPENCODE_CONNECT_TIMEOUT_MS=${OPENCODE_CONNECT_TIMEOUT_MS:-10000}
+      - OPENCODE_READ_TIMEOUT_MS=${OPENCODE_READ_TIMEOUT_MS:-120000}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - OPENAI_CHAT_URL=${OPENAI_CHAT_URL:-https://api.openai.com/v1/chat/completions}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o-mini}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - ANTHROPIC_MODEL=${ANTHROPIC_MODEL:-claude-sonnet-4-5}
+      - ANTHROPIC_BASE_URL=${ANTHROPIC_BASE_URL:-https://api.anthropic.com/v1}
+      - ANTHROPIC_VERSION=${ANTHROPIC_VERSION:-2023-06-01}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GOOGLE_API_KEY=${GOOGLE_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-2.5-flash}
+      - GEMINI_BASE_URL=${GEMINI_BASE_URL:-https://generativelanguage.googleapis.com/v1beta/models}
+      - AZURE_OPENAI_API_KEY=${AZURE_OPENAI_API_KEY:-}
+      - AZURE_OPENAI_ENDPOINT=${AZURE_OPENAI_ENDPOINT:-}
+      - AZURE_OPENAI_DEPLOYMENT=${AZURE_OPENAI_DEPLOYMENT:-}
+      - AZURE_OPENAI_API_VERSION=${AZURE_OPENAI_API_VERSION:-2024-10-21}
     volumes:
       - ./voice_storage:/app/voice_storage
     depends_on:

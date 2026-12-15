@@ -3,8 +3,9 @@
 ## What this is
 
 A text-to-video generator. The user pastes text or uploads a PDF; the Spring Boot
-API asks an LLM (OpenCode Go, OpenAI-compatible) to split it into a Peter +
-Stewie dialogue (strictly PETER/STEWIE lines), sends each line with its speaker
+API asks an LLM (OpenCode Go by default; also OpenAI-compatible, native Anthropic,
+native Google Gemini, or Azure OpenAI via `LLM_PROVIDER`) to split it into a
+Peter + Stewie dialogue (strictly PETER/STEWIE lines), sends each line with its speaker
 to a Coqui XTTS v2 FastAPI service that voices PETER with `ref.wav` and STEWIE
 with `speaker_refs/stewie.wav` and returns WAV audio **and** word timings
 (Whisper, in that same service), and returns a reel (audio + word sequence) that
@@ -23,15 +24,55 @@ the React frontend renders with synced subtitles.
 
 1. **Generate a reel** — `POST /api/v1/reel/generate_reel` with `{ promptContent }`
    1. `reel/ReelController.generateReel` → `reel/ReelService.createReel`
-   2. `dialogue/DialogueService.GenerateDialogues` posts to OpenCode Go —
-      `POST https://opencode.ai/inference/go/openai/v1/chat/completions`, model
-      `deepseek-v4.1-flash`, `Authorization: Bearer $OPENCODE_API_KEY`, a fresh
-      `x-opencode-session: ses_<uuid>` per call — with a `system` message from
-      `promptSettings` and a `user` message from `promptContent`, and returns
-      lines. A line containing `*` is treated as a pause. Successful results are
-      kept in a bounded in-memory access-order **LRU cache (32 entries)** keyed by
-      `(promptContent, promptSettings)`, returning a fresh copy of the line list;
-      failures are not cached and a restart clears it.
+   2. `dialogue/DialogueService.GenerateDialogues` resolves `LLM_PROVIDER`
+      (`opencode` default; case-insensitive aliases `openai-compatible`→`openai`,
+      `claude`→`anthropic`, `google`→`gemini`, `azure`→`azure-openai`; unknown
+      values fail with the allowed list before any request). It builds the
+      provider-specific request and parses the native response:
+      - **opencode** (default, unchanged): `POST` `OPENCODE_CHAT_URL` (default
+        `https://opencode.ai/inference/go/openai/v1/chat/completions`), model
+        `deepseek-v4.1-flash`, system+user `messages`,
+        `Authorization: Bearer $OPENCODE_API_KEY`, fresh
+        `x-opencode-session: ses_<uuid>` per call; parses
+        `choices[0].message.content`.
+      - **openai** (OpenAI-compatible: OpenAI, OpenRouter, Groq, DeepSeek, Mistral,
+        Together, xAI, Ollama/vLLM): `OPENAI_CHAT_URL` (default
+        `https://api.openai.com/v1/chat/completions`), `OPENAI_MODEL` default
+        `gpt-4o-mini`, same messages body, `Authorization: Bearer`, no
+        `x-opencode-session`; content may be a string or text-part array.
+      - **anthropic** (native Messages API): `POST {ANTHROPIC_BASE_URL}/messages`
+        (default base `https://api.anthropic.com/v1`), `ANTHROPIC_MODEL` default
+        `claude-sonnet-4-5`, `ANTHROPIC_VERSION` default `2023-06-01`,
+        `LLM_MAX_TOKENS` default `2048`; body `{model, max_tokens, system:
+        promptSettings, messages:[{role:"user", content: promptContent}]}`; headers
+        `x-api-key`, `anthropic-version`, `content-type`, `accept` only;
+        concatenates `content[]` text blocks.
+      - **gemini** (native Google Gemini): `POST {GEMINI_BASE_URL}/{model}:generateContent`
+        (default base `https://generativelanguage.googleapis.com/v1beta/models`;
+        trailing slashes stripped and optional `models/` model prefix removed),
+        `GEMINI_MODEL` default `gemini-2.5-flash`, key `GEMINI_API_KEY` or fallback
+        `GOOGLE_API_KEY` sent in the `x-goog-api-key` header (never URL query);
+        body `{system_instruction:{parts:[{text: settings}]}, contents:[{role:"user",
+        parts:[{text: content}]}], generationConfig:{maxOutputTokens: LLM_MAX_TOKENS}}`;
+        parses `candidates[0].content.parts[].text`, reports
+        `promptFeedback.blockReason`/missing candidates clearly.
+      - **azure-openai**: `POST {endpoint}/openai/deployments/{deployment}/chat/completions?api-version={version}`
+        (`AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT` required;
+        `AZURE_OPENAI_API_VERSION` default `2024-10-21`), body uses deployment as
+        `model`, header `api-key` (no `Authorization`).
+
+      All providers share `OPENCODE_CONNECT_TIMEOUT_MS`/`OPENCODE_READ_TIMEOUT_MS`
+      and send `OPENCODE_USER_AGENT`; only OpenCode sends `x-opencode-session`.
+      Missing keys/endpoints fail naming the active provider and env var
+      (`OPENCODE_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`,
+      `AZURE_OPENAI_API_KEY`/endpoint/deployment) with no request; error bodies
+      redact the configured key and common token patterns (`oc_sk_...`, `sk-ant-...`,
+      `sk-...`, `AIza...`, `gsk_...`, `xai-...`, `Bearer <token>`) and are capped;
+      prompt content/session/key are never logged. A line containing `*` is treated
+      as a pause. Successful results are kept in a bounded in-memory access-order
+      **LRU cache (32 entries)** keyed by `(promptContent, promptSettings)` and
+      returned as fresh copies; failures are not cached, the provider config is
+      fixed per process, and a restart clears the cache.
    3. `voice/VoiceService.synthesizeBatch` posts all speech lines in one
       `POST {VOICE_URL}/synthesize_batch`
       (`{lines, language: "en", speakers: ["PETER"|"STEWIE", ...]}`; the
@@ -192,7 +233,7 @@ the React frontend renders with synced subtitles.
 | Area | File |
 |---|---|
 | Reel orchestration | `backend/backend/src/main/java/org/petergriffin/backend/reel/ReelService.java` |
-| LLM dialogue split | `backend/backend/src/main/java/org/petergriffin/backend/dialogue/DialogueService.java` |
+| LLM dialogue split (providers + LRU cache) | `backend/backend/src/main/java/org/petergriffin/backend/dialogue/DialogueService.java`, `LlmProvider.java` |
 | TTS client + storage | `backend/backend/src/main/java/org/petergriffin/backend/voice/VoiceService.java` |
 | Voice value object | `backend/backend/src/main/java/org/petergriffin/backend/voice/Voice.java` (`audioData`, `transcription`, `wordSeqence`) |
 | Word timings (faster-whisper `base.en`) | `voice_service/aligner.py` |
@@ -222,7 +263,7 @@ No database. In-memory/on-disk only:
   directory is empty once a reel finishes
 - Dialogue cache: process-local in-memory access-order LRU (max 32) keyed by
   `(promptContent, promptSettings)`, immutable line snapshots, successful calls
-  only; cleared on backend restart
+  only; provider config is fixed per process, cleared on backend restart
 - Synth cache: `SYNTH_CACHE_DIR/{sha256}.json` in the `tts-models` volume, one
   WAV + duration + words entry per (text, language, speaker, ref hash,
   settings) key; best-effort atomic writes, unbounded entry count
@@ -245,10 +286,28 @@ No database. In-memory/on-disk only:
 
 | Variable | Purpose | Required |
 |---|---|---|
-| `OPENCODE_API_KEY` | LLM dialogue generation: OpenCode personal key (`oc_sk_...`) sent as `Authorization: Bearer` | yes (checked at request time) |
-| `OPENCODE_CHAT_URL` | chat endpoint; default `https://opencode.ai/inference/go/openai/v1/chat/completions` | no |
-| `OPENCODE_MODEL` | chat model; default `deepseek-v4.1-flash` (must be Go/paid-covered) | no |
-| `OPENCODE_USER_AGENT` | `User-Agent` sent to the chat provider; default `peter-griffin/1.0` | no |
+| `LLM_PROVIDER` | active dialogue provider: `opencode` (default), `openai`, `anthropic`, `gemini`, `azure-openai`; case-insensitive aliases `openai-compatible`, `claude`, `google`, `azure` | no (default `opencode`) |
+| `LLM_MAX_TOKENS` | output-token limit (`max_tokens` Anthropic, `maxOutputTokens` Gemini); default `2048` | no |
+| `OPENCODE_API_KEY` | OpenCode personal key (`oc_sk_...`), `Authorization: Bearer` | yes when `LLM_PROVIDER=opencode` (checked at request time) |
+| `OPENCODE_CHAT_URL` | OpenCode chat endpoint; default `https://opencode.ai/inference/go/openai/v1/chat/completions` | no |
+| `OPENCODE_MODEL` | OpenCode chat model; default `deepseek-v4.1-flash` (must be Go/paid-covered) | no |
+| `OPENCODE_USER_AGENT` | `User-Agent` sent to every LLM provider; default `peter-griffin/1.0` | no |
+| `OPENCODE_CONNECT_TIMEOUT_MS` / `OPENCODE_READ_TIMEOUT_MS` | shared LLM connect/read timeouts; defaults `10000` / `120000` | no |
+| `OPENAI_API_KEY` | OpenAI-compatible key, `Authorization: Bearer` | yes when `LLM_PROVIDER=openai` |
+| `OPENAI_CHAT_URL` | OpenAI-compatible chat endpoint; default `https://api.openai.com/v1/chat/completions` | no |
+| `OPENAI_MODEL` | OpenAI-compatible model; default `gpt-4o-mini` | no |
+| `ANTHROPIC_API_KEY` | Anthropic key, `x-api-key` | yes when `LLM_PROVIDER=anthropic` |
+| `ANTHROPIC_MODEL` | Anthropic model; default `claude-sonnet-4-5` | no |
+| `ANTHROPIC_BASE_URL` | Anthropic API base (`/messages` appended); default `https://api.anthropic.com/v1` | no |
+| `ANTHROPIC_VERSION` | Anthropic `anthropic-version` header; default `2023-06-01` | no |
+| `GEMINI_API_KEY` | Google Gemini key, `x-goog-api-key` header | yes when `LLM_PROVIDER=gemini` (unless `GOOGLE_API_KEY` set) |
+| `GOOGLE_API_KEY` | fallback Gemini key when `GEMINI_API_KEY` is empty | no |
+| `GEMINI_MODEL` | Gemini model; default `gemini-2.5-flash` (optional `models/` prefix stripped) | no |
+| `GEMINI_BASE_URL` | Gemini API base; default `https://generativelanguage.googleapis.com/v1beta/models` | no |
+| `AZURE_OPENAI_API_KEY` | Azure OpenAI key, `api-key` header | yes when `LLM_PROVIDER=azure-openai` |
+| `AZURE_OPENAI_ENDPOINT` | Azure resource endpoint, e.g. `https://RESOURCE.openai.azure.com` | yes when `LLM_PROVIDER=azure-openai` |
+| `AZURE_OPENAI_DEPLOYMENT` | Azure deployment name (also sent as `model`) | yes when `LLM_PROVIDER=azure-openai` |
+| `AZURE_OPENAI_API_VERSION` | Azure `api-version` query value; default `2024-10-21` | no |
 | `GITHUB_TOKEN` | passed to the backend; legacy GitHub Models path is unused | compose sets it |
 | `VOICE_URL` | TTS base URL (`http://tts-api:8000` in compose) | yes |
 | `VOICE_STORAGE` | directory the backend writes/reads generated WAV files in | yes |
@@ -324,18 +383,27 @@ No database. In-memory/on-disk only:
 - **`docker compose down -v` is destructive**: it deletes the `tts-models`
   volume, so the next start is a first run again (~2 GB re-download). Use plain
   `docker compose down` for daily stops.
-- **`DialogueService` no longer prints the token and no longer duplicates `role`.**
-  The old `"Using API Token: " + key` log line and the duplicated `role` key (which
-  overwrote the system prompt with the user prompt) are fixed: the payload is two
-  messages (`system` = `promptSettings`, then `user` = `promptContent`), nothing logs
-  the key or session, and exception text redacts both the exact key and the
-  `oc_sk_…` pattern.
-- **Free-tier chat models are refused (403) for external clients.** `OPENCODE_MODEL`
-  must name a Go/paid-covered model; the default `deepseek-v4.1-flash` is covered. A
-  non-2xx chat answer becomes `502 {"stage": "dialogue"}` carrying the status and a
-  redacted body, so a 403 means "change `OPENCODE_MODEL`", not "bad key" (401).
-- **The Go endpoint keeps `/go`.** `OPENCODE_CHAT_URL` defaults to
+- **`DialogueService` never logs the token, session, or prompt content.**
+  OpenAI-compatible payloads are two messages (`system` = `promptSettings`, then
+  `user` = `promptContent`), without the old duplicated `role` key. Exception text
+  redacts the configured active key plus common token patterns (`oc_sk_...`,
+  `sk-ant-...`, `sk-...`, `AIza...`, `gsk_...`, `xai-...`, `Bearer <token>`) and
+  caps large error bodies. Only `LLM_PROVIDER=opencode` sends `x-opencode-session`;
+  OpenAI/Anthropic/Gemini/Azure never send it. Anthropic/Gemini/Azure use their
+  native headers (`x-api-key`/`anthropic-version`, `x-goog-api-key`, `api-key`) and
+  no `Authorization`; Gemini's key is a header, never a URL query parameter.
+- **OpenCode free-tier chat models are refused (403) for external clients.** With
+  `LLM_PROVIDER=opencode`, `OPENCODE_MODEL` must name a Go/paid-covered model; the
+  default `deepseek-v4.1-flash` is covered. A non-2xx chat answer becomes
+  `502 {"stage": "dialogue"}` carrying the status and a redacted body, so a 403
+  means "change `OPENCODE_MODEL`", not "bad key" (401). Unknown `LLM_PROVIDER`
+  fails with the allowed list before any request.
+- **The OpenCode Go endpoint keeps `/go`.** `OPENCODE_CHAT_URL` defaults to
   `https://opencode.ai/inference/go/openai/v1/chat/completions`; the pay-as-you-go
   endpoint drops that segment, so a wrong base path fails as 404/403.
+- **Provider config is read at startup.** `LLM_PROVIDER` and the per-provider
+  keys/URLs/models come from `application.properties`/environment; changing them
+  requires a backend restart, and the dialogue LRU cache is per process. Azure
+  fails before any request unless endpoint and deployment are set alongside the key.
 - 20 generated `.mp3` files are still committed from the pre-WAV era; `voice_storage/`
   should be untracked and never receive new media.
