@@ -1,45 +1,77 @@
 package org.petergriffin.backend.voice;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.petergriffin.backend.sequence.WordSeqence;
 import org.petergriffin.backend.sequence.WordSequenceElement;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 /**
- * Talks to the TTS service (POST {VOICE_URL}/synthesize) and owns the audio
- * lifecycle under VOICE_STORAGE:
+ * Talks to the TTS service (`/synthesize`, `/synthesize_batch`,
+ * `/synthesize_batch_stream`) and owns the audio lifecycle under VOICE_STORAGE:
  *
- * - synthesize() writes VOICE_STORAGE/&lt;uuid&gt;.wav and returns the
- *   storage-relative name plus the word timings,
+ * - synthesize()/synthesizeBatch() write VOICE_STORAGE/&lt;uuid&gt;.wav and
+ *   return the storage-relative name plus the word timings,
+ * - synthesizeBatchStream() consumes the NDJSON stream and hands each clip to
+ *   the caller in order as it arrives,
  * - resolve() turns that name into an absolute path (never the working directory),
  * - deleteArtifact() removes a file and never throws, so cleanup cannot mask
  *   the original failure.
+ *
+ * The read timeout is shared by the RestTemplate batch call and the stream
+ * socket: 300 s by default so a CPU-fallback `/synthesize_batch` of ~17 lines
+ * (~10 s each) is not cut off as a whole.
  */
 @Service
 public class VoiceService {
 
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    /** Receives each streamed clip in input order; the consumer may write to the client. */
+    @FunctionalInterface
+    public interface ClipConsumer {
+        void accept(int index, VoiceClip clip) throws IOException;
+    }
+
     private final RestTemplate restTemplate;
     private final String voiceUrl;
     private final String voiceStoragePath;
+    private final int connectTimeoutMs;
+    private final int readTimeoutMs;
 
+    @Autowired
     public VoiceService(
             RestTemplate restTemplate,
             @Value("${app.api.voice-url}") String voiceUrl,
-            @Value("${app.api.voice-storage-path}") String voiceStoragePath) {
+            @Value("${app.api.voice-storage-path}") String voiceStoragePath,
+            @Value("${app.api.voice-connect-timeout-ms:5000}") int connectTimeoutMs,
+            @Value("${app.api.voice-read-timeout-ms:300000}") int readTimeoutMs) {
         this.restTemplate = restTemplate;
         this.voiceUrl = voiceUrl;
         this.voiceStoragePath = voiceStoragePath;
+        this.connectTimeoutMs = connectTimeoutMs;
+        this.readTimeoutMs = readTimeoutMs;
         Path storage = Paths.get(voiceStoragePath).toAbsolutePath().normalize();
         try {
             Files.createDirectories(storage);
@@ -47,6 +79,10 @@ public class VoiceService {
             throw new VoiceServiceException(
                     "voice storage directory " + storage + " could not be created: " + e.getMessage(), e);
         }
+    }
+
+    public VoiceService(RestTemplate restTemplate, String voiceUrl, String voiceStoragePath) {
+        this(restTemplate, voiceUrl, voiceStoragePath, 5000, 300000);
     }
 
     /**
@@ -83,6 +119,242 @@ public class VoiceService {
         } catch (RuntimeException e) {
             deleteArtifact(target);
             throw new VoiceServiceException("voice response from " + url + " was invalid: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Sends a batch of dialogue lines to the TTS service and stores every
+     * returned WAV under VOICE_STORAGE, preserving input order.
+     *
+     * @return one clip per input line, in input order
+     * @throws VoiceServiceException on any HTTP, decoding, count or file
+     *         failure; every file this call wrote is deleted before it is thrown
+     */
+    @SuppressWarnings("unchecked")
+    public List<VoiceClip> synthesizeBatch(List<String> lines) {
+        if (lines == null || lines.isEmpty()) {
+            throw new VoiceServiceException("voice batch request must contain at least one line");
+        }
+        String url = voiceUrl + "/synthesize_batch";
+        List<Path> written = new ArrayList<>();
+        List<VoiceClip> clips = new ArrayList<>();
+
+        try {
+            Map<String, Object> response = restTemplate.postForObject(
+                    url, Map.of("lines", lines, "language", "en"), Map.class);
+            if (response == null) {
+                throw new VoiceServiceException("voice TTS response from " + url + " was empty");
+            }
+            Object rawResults = response.get("results");
+            if (!(rawResults instanceof List)) {
+                throw new VoiceServiceException(
+                        "voice TTS response from " + url + " carried no results list");
+            }
+            List<Object> results = (List<Object>) rawResults;
+            if (results.size() != lines.size()) {
+                throw new VoiceServiceException(
+                        "voice TTS response from " + url + " returned " + results.size()
+                                + " results for " + lines.size() + " lines");
+            }
+            for (Object entry : results) {
+                if (!(entry instanceof Map)) {
+                    throw new VoiceServiceException(
+                            "voice TTS response from " + url + " contained a non-object batch result");
+                }
+                Map<String, Object> result = (Map<String, Object>) entry;
+                byte[] audioData = decodeAudio(result, url);
+                String filename = UUID.randomUUID().toString() + ".wav";
+                Path target = resolve(filename);
+                try {
+                    Files.write(target, audioData);
+                } catch (IOException e) {
+                    deleteArtifact(target);
+                    throw new VoiceServiceException(
+                            "voice audio file " + target + " could not be written: " + e.getMessage(), e);
+                }
+                written.add(target);
+                clips.add(new VoiceClip(filename, toWordSeqence(result.get("words"))));
+            }
+            return clips;
+        } catch (VoiceServiceException e) {
+            deleteArtifacts(written);
+            throw e;
+        } catch (RestClientException e) {
+            deleteArtifacts(written);
+            throw new VoiceServiceException("voice TTS request to " + url + " failed: " + e.getMessage(), e);
+        } catch (RuntimeException e) {
+            deleteArtifacts(written);
+            throw new VoiceServiceException("voice response from " + url + " was invalid: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Streams a batch from `{VOICE_URL}/synthesize_batch_stream` (NDJSON) and
+     * writes each clip to VOICE_STORAGE as it arrives, invoking {@code consumer}
+     * in input order. Every clip still goes through the same media-type/base64/
+     * RIFF validation as the non-streaming batch.
+     *
+     * @throws VoiceServiceException on any TTS HTTP/protocol/validation/file
+     *         failure or a truncated stream; files this call wrote are deleted
+     * @throws IOException if the consumer fails while writing to the caller
+     *         (for example a client disconnect); files this call wrote are deleted
+     */
+    @SuppressWarnings("unchecked")
+    public void synthesizeBatchStream(List<String> lines, ClipConsumer consumer) throws IOException {
+        if (lines == null || lines.isEmpty()) {
+            throw new VoiceServiceException("voice batch request must contain at least one line");
+        }
+        if (consumer == null) {
+            throw new VoiceServiceException("voice stream consumer must not be null");
+        }
+        String url = voiceUrl + "/synthesize_batch_stream";
+        Map<String, Object> requestBody = new LinkedHashMap<>();
+        requestBody.put("lines", lines);
+        requestBody.put("language", "en");
+        byte[] payload;
+        try {
+            payload = MAPPER.writeValueAsBytes(requestBody);
+        } catch (IOException e) {
+            throw new VoiceServiceException("voice stream request to " + url + " could not be encoded", e);
+        }
+
+        List<Path> written = new ArrayList<>();
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(connectTimeoutMs);
+            conn.setReadTimeout(readTimeoutMs);
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("Accept", "application/x-ndjson");
+            conn.setDoOutput(true);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload);
+                os.flush();
+            }
+
+            int responseCode = conn.getResponseCode();
+            if (responseCode < 200 || responseCode >= 300) {
+                String detail = readBody(conn, responseCode);
+                throw new VoiceServiceException("voice TTS stream from " + url + " returned HTTP "
+                        + responseCode + (detail.isBlank() ? "" : ": " + detail));
+            }
+            InputStream stream = conn.getInputStream();
+            if (stream == null) {
+                throw new VoiceServiceException("voice TTS stream from " + url + " carried no body");
+            }
+
+            int expectedIndex = 0;
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (line.isBlank()) {
+                        continue;
+                    }
+                    Map<String, Object> event;
+                    try {
+                        event = MAPPER.readValue(line, Map.class);
+                    } catch (IOException e) {
+                        throw new VoiceServiceException(
+                                "voice TTS stream from " + url + " carried invalid JSON: " + e.getMessage(), e);
+                    }
+                    if (event == null) {
+                        throw new VoiceServiceException(
+                                "voice TTS stream from " + url + " carried a null event");
+                    }
+                    Object error = event.get("error");
+                    if (error != null) {
+                        Object failingIndex = event.get("index");
+                        throw new VoiceServiceException("voice TTS stream from " + url
+                                + " failed at index " + failingIndex + ": " + error);
+                    }
+                    Object rawIndex = event.get("index");
+                    if (!(rawIndex instanceof Number)
+                            || ((Number) rawIndex).doubleValue() != expectedIndex) {
+                        throw new VoiceServiceException("voice TTS stream from " + url
+                                + " returned index " + rawIndex + " when " + expectedIndex + " was expected");
+                    }
+                    if (expectedIndex >= lines.size()) {
+                        throw new VoiceServiceException("voice TTS stream from " + url
+                                + " returned more than " + lines.size() + " results");
+                    }
+                    Object rawResult = event.get("result");
+                    if (!(rawResult instanceof Map)) {
+                        throw new VoiceServiceException("voice TTS stream from " + url
+                                + " carried no result object at index " + expectedIndex);
+                    }
+                    Map<String, Object> result = (Map<String, Object>) rawResult;
+                    byte[] audioData = decodeAudio(result, url);
+                    String filename = UUID.randomUUID().toString() + ".wav";
+                    Path target = resolve(filename);
+                    try {
+                        Files.write(target, audioData);
+                    } catch (IOException e) {
+                        deleteArtifact(target);
+                        throw new VoiceServiceException(
+                                "voice audio file " + target + " could not be written: " + e.getMessage(), e);
+                    }
+                    written.add(target);
+                    VoiceClip clip = new VoiceClip(filename, toWordSeqence(result.get("words")));
+                    try {
+                        consumer.accept(expectedIndex, clip);
+                    } catch (IOException e) {
+                        throw new ConsumerIOException(e);
+                    }
+                    expectedIndex++;
+                }
+            }
+            if (expectedIndex != lines.size()) {
+                throw new VoiceServiceException("voice TTS stream from " + url + " ended after "
+                        + expectedIndex + " of " + lines.size() + " results");
+            }
+        } catch (ConsumerIOException e) {
+            deleteArtifacts(written);
+            throw (IOException) e.getCause();
+        } catch (VoiceServiceException e) {
+            deleteArtifacts(written);
+            throw e;
+        } catch (IOException e) {
+            deleteArtifacts(written);
+            throw new VoiceServiceException("voice TTS request to " + url + " failed: " + e.getMessage(), e);
+        } catch (RuntimeException e) {
+            deleteArtifacts(written);
+            throw new VoiceServiceException("voice response from " + url + " was invalid: " + e.getMessage(), e);
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+    }
+
+    private static final class ConsumerIOException extends IOException {
+        ConsumerIOException(IOException cause) {
+            super(cause);
+        }
+    }
+
+    private String readBody(HttpURLConnection conn, int responseCode) throws IOException {
+        InputStream stream = responseCode >= 200 && responseCode < 300
+                ? conn.getInputStream()
+                : conn.getErrorStream();
+        if (stream == null) {
+            return "";
+        }
+        StringBuilder body = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                body.append(line);
+            }
+        }
+        return body.toString();
+    }
+
+    private void deleteArtifacts(List<Path> paths) {
+        for (Path path : paths) {
+            deleteArtifact(path);
         }
     }
 

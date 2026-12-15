@@ -1,0 +1,199 @@
+/* Design tokens — "Late-night cartoon quiz show" */
+:root {
+  /* Color */
+  --ink-950: #0e0d14;
+  --ink-900: #12111a;
+  --ink-800: #1b1a26;
+  --ink-700: #26243a;
+  --ink-500: #3a3752;
+  --cream-100: #fff3dc;
+  --cream-200: #f6e7c8;
+  --ink-text: #1a1625;
+  --ink-muted: #5a5248;
+  --stage-text: #fdf3e1;
+  --stage-muted: #b9b4c9;
+  --tomato: #ff5a47;
+  --tomato-deep: #c8351f;
+  --mustard: #ffc857;
+  --teal: #2dd4bf;
+  --teal-ink: #0b6b61;
+  --error-bg: #ffe4e0;
+  --error-ink: #5c1410;
+  --error-edge: #b3261e;
+  --focus: #ffc857;
+  --focus-on-light: #1a1625;
+
+  /* Typography */
+  --font-display: "Bricolage Grotesque", "Archivo Black", Impact, "Arial Black",
+    "Segoe UI", sans-serif;
+  --font-body: "Space Grotesk", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: ui-monospace, "JetBrains Mono", SFMono-Regular, Consolas, monospace;
+  --text-hero: clamp(1.9rem, 4.2vw, 3.2rem);
+  --text-caption: clamp(1.25rem, 2.3vw, 1.95rem);
+  --text-body: 1rem;
+  --text-small: 0.875rem;
+  --leading-body: 1.5;
+  --leading-caption: 1.35;
+  --tracking-display: -0.02em;
+  --tracking-overline: 0.08em;
+  --weight-display: 800;
+  --weight-caption: 700;
+
+  /* Spacing */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 32px;
+  --sp-7: 48px;
+  --sp-8: 64px;
+
+  /* Layout */
+  --page-max: 1200px;
+  --page-pad: clamp(16px, 4vw, 40px);
+
+  /* Radii */
+  --r-sm: 6px;
+  --r-md: 12px;
+  --r-lg: 20px;
+  --r-pill: 999px;
+
+  /* Shadows */
+  --shadow-sticker: 4px 4px 0 rgba(0, 0, 0, 0.55);
+  --shadow-tv: 0 0 0 2px #000, 0 18px 0 -6px #000, 0 28px 48px rgba(0, 0, 0, 0.45);
+  --shadow-btn-hover: 4px 4px 0 var(--mustard);
+
+  /* Motion */
+  --dur-fast: 120ms;
+  --dur-base: 180ms;
+  --dur-slow: 260ms;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* Minimal reset */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--ink-900);
+  color: var(--stage-text);
+  font-family: var(--font-body);
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+}
+
+img,
+svg {
+  display: block;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+/* Global focus-visible default (dark surfaces; cream surfaces override with --focus-on-light) */
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* Screen-reader-only utility (still focusable) */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Button base */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  min-height: 44px;
+  padding: var(--sp-3) var(--sp-5);
+  border: 2px solid var(--ink-text);
+  border-radius: var(--r-sm);
+  font-family: var(--font-body);
+  font-weight: var(--weight-display);
+  line-height: 1.1;
+  text-decoration: none;
+  cursor: pointer;
+  transition: transform var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.btn:hover:not(:disabled) {
+  transform: translate(-1px, -1px);
+  box-shadow: var(--shadow-btn-hover);
+}
+
+.btn:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: none;
+}
+
+.btn:disabled,
+.btn[aria-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.65;
+  transform: none;
+  box-shadow: none;
+}
+
+.btn-primary {
+  background: var(--tomato);
+  color: var(--ink-950);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--tomato-deep);
+  color: var(--cream-100);
+}
+
+/* Form control base */
+input,
+textarea,
+select {
+  color: inherit;
+}
+
+/* Reduced motion guard */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  /* Hover/active translates stop under reduced motion (static feedback remains). */
+  .btn:hover:not(:disabled),
+  .btn:active:not(:disabled) {
+    transform: none;
+  }
+}

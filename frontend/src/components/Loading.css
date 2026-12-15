@@ -1,0 +1,335 @@
+/*
+ * Loading — broadcast test card inside the monitor slot.
+ * Scoped under `.loading` / `.test-card`; tokens live in global.css.
+ */
+
+.loading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  padding: var(--sp-4);
+  background: var(--ink-800);
+  border: 2px solid var(--ink-500);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-sticker);
+}
+
+/* Test card frame */
+.test-card {
+  position: relative;
+  overflow: hidden;
+  background: var(--ink-950);
+  border: 2px solid var(--ink-500);
+  border-radius: var(--r-md);
+  box-shadow: inset 0 0 0 2px #000, inset 0 18px 36px rgba(0, 0, 0, 0.55);
+}
+
+.test-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--ink-800);
+  border-bottom: 2px solid var(--ink-500);
+}
+
+.test-card-lamp {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex: none;
+  padding: var(--sp-1) var(--sp-2);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: var(--tracking-overline);
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--ink-950);
+  background: var(--mustard);
+  border: 2px solid var(--ink-950);
+  border-radius: var(--r-sm);
+}
+
+.test-card-lamp-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--tomato-deep);
+  border: 1px solid var(--ink-950);
+  animation: test-card-blink 1.4s ease-in-out infinite;
+}
+
+.test-card-channel {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  letter-spacing: var(--tracking-overline);
+  text-transform: uppercase;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--stage-muted);
+}
+
+/* Screen: test bars + center card */
+.test-card-screen {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 240px;
+  padding: var(--sp-5) var(--sp-4);
+  overflow: hidden;
+  isolation: isolate;
+  background: var(--ink-950);
+  animation: test-card-on var(--dur-slow) var(--ease) both;
+}
+
+.test-card-bars {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  display: flex;
+}
+
+.test-card-bars::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(14, 13, 20, 0.28),
+    rgba(14, 13, 20, 0.58)
+  );
+}
+
+.test-card-bar {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.test-card-bar-cream {
+  background: var(--cream-100);
+}
+
+.test-card-bar-mustard {
+  background: var(--mustard);
+}
+
+.test-card-bar-tomato {
+  background: var(--tomato);
+}
+
+.test-card-bar-teal {
+  background: var(--teal);
+}
+
+.test-card-bar-ink {
+  background: var(--ink-700);
+}
+
+.test-card-sweep {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 1;
+  width: 55%;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 243, 220, 0.32),
+    transparent
+  );
+  opacity: 0;
+  transform: translateX(-140%);
+  animation: test-card-sweep var(--dur-slow) var(--ease) forwards;
+}
+
+.test-card-scanlines {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.test-card-scanlines::before {
+  content: "";
+  position: absolute;
+  inset: -4px 0 0;
+  background: repeating-linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 0.22) 0 1px,
+    transparent 1px 3px
+  );
+  animation: test-card-drift 6s linear infinite;
+}
+
+.test-card-center {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-1);
+  max-width: calc(100% - var(--sp-4));
+  padding: var(--sp-4) var(--sp-5);
+  text-align: center;
+  background: var(--cream-100);
+  color: var(--ink-text);
+  border: 2px solid var(--ink-text);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-sticker);
+  transform: rotate(-1.5deg);
+}
+
+.test-card-kicker {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: var(--tracking-overline);
+  text-transform: uppercase;
+  color: var(--teal-ink);
+}
+
+.test-card-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: var(--weight-display);
+  font-size: clamp(1.25rem, 3vw, 1.75rem);
+  line-height: 1.05;
+  letter-spacing: var(--tracking-display);
+  color: var(--ink-text);
+}
+
+.test-card-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--ink-950);
+  border-top: 2px solid var(--ink-500);
+}
+
+.test-card-elapsed {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-small);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--mustard);
+}
+
+/* Status copy below the card */
+.loading-status {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: var(--weight-display);
+  font-size: clamp(1.05rem, 2vw, 1.25rem);
+  line-height: 1.2;
+  letter-spacing: var(--tracking-display);
+  color: var(--stage-text);
+}
+
+.loading-helper {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: 1.5;
+  color: var(--stage-muted);
+}
+
+.loading-note {
+  margin: 0;
+  padding-top: var(--sp-3);
+  border-top: 2px solid var(--ink-500);
+  font-size: var(--text-small);
+  line-height: 1.5;
+  color: var(--stage-muted);
+}
+
+@keyframes test-card-on {
+  from {
+    opacity: 0.4;
+    transform: scale(0.98);
+  }
+
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes test-card-sweep {
+  0% {
+    opacity: 0;
+    transform: translateX(-140%);
+  }
+
+  15% {
+    opacity: 0.9;
+  }
+
+  100% {
+    opacity: 0;
+    transform: translateX(260%);
+  }
+}
+
+@keyframes test-card-drift {
+  from {
+    transform: translateY(0);
+  }
+
+  to {
+    transform: translateY(3px);
+  }
+}
+
+@keyframes test-card-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.25;
+  }
+}
+
+@media (max-width: 480px) {
+  .loading {
+    gap: var(--sp-3);
+    padding: var(--sp-3);
+  }
+
+  .test-card-screen {
+    min-height: 190px;
+    padding: var(--sp-4) var(--sp-3);
+  }
+
+  .test-card-center {
+    padding: var(--sp-3) var(--sp-4);
+  }
+}
+
+/* Static fallback: bars, center card and lamp text remain, motion stops */
+@media (prefers-reduced-motion: reduce) {
+  .test-card-screen,
+  .test-card-sweep,
+  .test-card-scanlines::before,
+  .test-card-lamp-dot {
+    animation: none;
+  }
+
+  .test-card-sweep {
+    display: none;
+  }
+
+  .test-card-lamp-dot {
+    opacity: 1;
+  }
+}

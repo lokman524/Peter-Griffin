@@ -142,26 +142,80 @@ class DialogueServiceTest {
 
     @Test
     void splitsResponseOnSlash() throws Exception {
-        assertEquals(List.of("Line one", "Line two"), service.GenerateDialogues(prompt));
+        // Distinct prompts per call so each assertion exercises a provider miss.
+        assertEquals(List.of("Line one", "Line two"),
+                service.GenerateDialogues(new Prompt(USER_PROMPT + " split one")));
 
         responseContent.set("one/two/*TIME*");
-        assertEquals(List.of("one", "two", "*TIME*"), service.GenerateDialogues(prompt));
+        assertEquals(List.of("one", "two", "*TIME*"),
+                service.GenerateDialogues(new Prompt(USER_PROMPT + " split two")));
 
         responseContent.set("a//b");
-        assertEquals(List.of("a", "", "b"), service.GenerateDialogues(prompt),
+        assertEquals(List.of("a", "", "b"),
+                service.GenerateDialogues(new Prompt(USER_PROMPT + " split three")),
                 "an empty segment between two slashes is kept, as today");
     }
 
     @Test
     void sessionIsNewPerCall() throws Exception {
-        service.GenerateDialogues(prompt);
-        service.GenerateDialogues(prompt);
+        service.GenerateDialogues(new Prompt(USER_PROMPT + " session one"));
+        service.GenerateDialogues(new Prompt(USER_PROMPT + " session two"));
 
-        assertEquals(2, requestCount.get(), "two calls must make two requests");
+        assertEquals(2, requestCount.get(), "two distinct provider calls must make two requests");
         assertEquals(2, sessions.size());
         assertTrue(sessions.get(0).startsWith("ses_"), "session was: " + sessions.get(0));
         assertTrue(sessions.get(1).startsWith("ses_"), "session was: " + sessions.get(1));
         assertNotEquals(sessions.get(0), sessions.get(1), "each call must get a fresh session");
+    }
+
+    @Test
+    void repeatedPromptHitsCacheAndReturnsDefensiveCopy() throws Exception {
+        List<String> first = service.GenerateDialogues(prompt);
+        first.add("mutated");
+
+        responseContent.set("Other one/Other two");
+        List<String> second = service.GenerateDialogues(prompt);
+
+        assertEquals(List.of("Line one", "Line two"), second,
+                "the cached result must be returned unchanged despite caller mutation");
+        assertEquals(1, requestCount.get(), "a repeated prompt must not call the provider again");
+        assertEquals(1, sessions.size(), "a cache hit must not open a session");
+    }
+
+    @Test
+    void failedCallIsNotCached() throws Exception {
+        responseStatus = 401;
+        errorBody = "denied";
+        assertThrows(DialogueServiceException.class, () -> service.GenerateDialogues(prompt));
+
+        responseStatus = 200;
+        responseContent.set("Recovered line");
+        assertEquals(List.of("Recovered line"), service.GenerateDialogues(prompt));
+        assertEquals(2, requestCount.get(), "a failure must not be served from cache");
+    }
+
+    @Test
+    void cacheIsBoundedLru() throws Exception {
+        responseContent.set("cached");
+        for (int i = 0; i < 32; i++) {
+            service.GenerateDialogues(new Prompt("cache prompt " + i));
+        }
+        assertEquals(32, requestCount.get(), "all 32 distinct prompts must reach the provider");
+
+        // Touch prompt 0 so prompt 1 becomes the least recently used entry.
+        assertEquals(List.of("cached"), service.GenerateDialogues(new Prompt("cache prompt 0")));
+        assertEquals(32, requestCount.get(), "prompt 0 must still be cached");
+
+        service.GenerateDialogues(new Prompt("cache prompt 32"));
+        assertEquals(33, requestCount.get());
+
+        assertEquals(List.of("cached"), service.GenerateDialogues(new Prompt("cache prompt 0")));
+        assertEquals(33, requestCount.get(), "the recently used entry must remain cached");
+
+        responseContent.set("recomputed");
+        assertEquals(List.of("recomputed"), service.GenerateDialogues(new Prompt("cache prompt 1")),
+                "the least recently used entry must have been evicted");
+        assertEquals(34, requestCount.get());
     }
 
     @Test

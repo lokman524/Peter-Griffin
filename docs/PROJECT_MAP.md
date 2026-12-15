@@ -27,29 +27,62 @@ subtitles.
       `deepseek-v4.1-flash`, `Authorization: Bearer $OPENCODE_API_KEY`, a fresh
       `x-opencode-session: ses_<uuid>` per call — with a `system` message from
       `promptSettings` and a `user` message from `promptContent`, and returns
-      lines. A line containing `*` is treated as a pause.
-   3. `voice/VoiceService.synthesize` makes one `POST {VOICE_URL}/synthesize`
-      per line and gets back `{audio_base64, media_type, duration, words}`. It
-      decodes the WAV to `VOICE_STORAGE/{uuid}.wav` and maps `words` into the
-      reel's `WordSeqence` — the TTS service owns alignment, the backend does not
-      align anything.
+      lines. A line containing `*` is treated as a pause. Successful results are
+      kept in a bounded in-memory access-order **LRU cache (32 entries)** keyed by
+      `(promptContent, promptSettings)`, returning a fresh copy of the line list;
+      failures are not cached and a restart clears it.
+   3. `voice/VoiceService.synthesizeBatch` posts all speech lines in one
+      `POST {VOICE_URL}/synthesize_batch` (`{lines, language: "en"}`) and gets
+      `{results: [{audio_base64, media_type, duration, words}, ...]}` in input
+      order. Every clip is validated (`audio/wav` + RIFF/WAVE), decoded to
+      `VOICE_STORAGE/{uuid}.wav`, and its `words` mapped into the reel's
+      `WordSeqence` — the TTS service owns alignment, the backend does not align
+      anything. Blank lines carry no audio; `*` becomes a pause. The batch POST
+      uses `app.api.voice-read-timeout-ms` (default **300000 ms**) so a
+      CPU-fallback batch of ~17 lines (~10 s/line) finishes as one request;
+      `VOICE_READ_TIMEOUT_MS`/`VOICE_CONNECT_TIMEOUT_MS` override it.
    4. `ReelService` resolves each returned filename under `VOICE_STORAGE` (a
       missing artifact is a hard failure, never a skip), builds
       `Voice(path, line, wordSeqence)`, and deletes every file the request
       produced in a `finally` block.
    5. `Reel` (dialogues + `Video` sequence) is serialized back to the browser.
       Failures are stage-tagged: `502 {stage: "dialogue"|"voice"}`, `500 {stage: "reel"}`.
-2. **Direct TTS** — `POST http://localhost:8000/synthesize` with `{text}` returns
-   `{audio_base64, media_type: "audio/wav", duration, words}`; `GET /` with no
-   `text` returns `{"message": ..., "status": "healthy"}` (`GET /?text=...` still
-   streams a raw WAV); `GET /health` also reports `provider` (`xtts_v2`), the
-   `device` and the Whisper model name, and `POST /synthesize` takes an optional
-   `language` (default `en`) that is passed to both XTTS and the aligner.
-   Until both models are loaded, `/health` answers `503` with
-   `{"status": "loading" | "degraded", ...}` and `/synthesize` answers `503`
-   instead of queueing behind the bootstrap — including in the window where XTTS
-   is ready but Whisper is not.
-3. **Frontend** — `InputForm.jsx` extracts PDF text in the browser (PDF.js from a
+2. **Stream a reel** — `POST /api/v1/reel/generate_reel/stream` with the same
+   `{ promptContent }` returns `application/x-ndjson`:
+   - the dialogue stage still runs before headers, so its failure stays
+     `502 {stage: "dialogue"}`;
+   - events are `{"type":"dialogues","dialogues":[...]}`,
+     `{"type":"segment","index":n,"element":{"content":{...}}}` in sequence order
+     (pauses as soon as reached, voice segments as `/synthesize_batch_stream`
+     yields them), then `{"type":"done"}`;
+   - a failure after streaming starts becomes
+     `{"type":"error","stage":"voice"|"reel","message":...}` and ends the stream
+     without `done`; artifacts are deleted on every path including a client
+     disconnect;
+   - the frontend consumes NDJSON, rejects stream-level errors and a clean EOF
+     without `done` as `ReelApiError` with no HTTP status (only real non-OK HTTP
+     responses carry one), and a failed stream keeps the already-streamed player
+     marked incomplete so it shows a neutral stopped state rather than the
+     success endcard.
+3. **Direct TTS** — `POST http://localhost:8000/synthesize` with
+   `{text, language?}` returns
+   `{audio_base64, media_type: "audio/wav", duration, words}`; `POST
+   /synthesize_batch` with `{lines, language}` returns `{"results": [...]}` in
+   input order; `POST /synthesize_batch_stream` with the same body streams one
+   NDJSON event per line in input order as each is ready —
+   `{"index": n, "result": {...}}` or `{"index": n, "error": "..."}` ending the
+   stream. Cache hits skip both models; misses synthesize serially under
+   `_tts_lock` while a dedicated Whisper worker aligns, and the streaming path
+   starts line N+1's synthesis on a synth worker while line N aligns so line N
+   yields immediately on alignment. `GET /` with no `text` returns
+   `{"message": ..., "status": "healthy"}` (`GET /?text=...` still streams a raw
+   WAV); `GET /health` also reports `provider` (`xtts_v2`), the active `device`
+   and the Whisper model name, and the optional `language` (default `en`) is
+   passed to both XTTS and the aligner. Until both models are loaded, `/health`
+   answers `503` with `{"status": "loading" | "degraded", ...}` and the synthesis
+   endpoints answer `503` instead of queueing behind the bootstrap — including
+   in the window where XTTS is ready but Whisper is not.
+4. **Frontend** — `InputForm.jsx` extracts PDF text in the browser (PDF.js from a
    CDN), `App.jsx` calls `api/reel.js` and renders `ReelPlayer.jsx`, which plays
    the sequence in order and highlights the spoken word.
 
@@ -67,26 +100,65 @@ subtitles.
 - **First run downloads, later runs reuse.** An empty volume means
   `xtts: downloading…` → `xtts: ready in 148.3s` → `whisper model loaded:
   base.en (cpu)` and ≈2.0 GB in the volume (≈2.5 min total). A cached `restart`
-  or `down` + `up -d` logs no download and is healthy in ≈30 s.
+  or `down` + `up -d` logs no download and is healthy in ≈15–30 s (recent CUDA
+  restart: `xtts: ready on cuda in 12.8s`, Whisper loaded ~0.6 s later,
+  `/health` 200 ~2 s after that).
+- **GPU/CUDA and CPU fallback.** The image ships CUDA-enabled
+  `torch==2.8.0+cu128` / `torchaudio==2.8.0+cu128` with nvidia runtime wheels;
+  `compose.yaml` reserves one NVIDIA GPU for `tts-api`
+  (`deploy.resources.reservations.devices`) and sets `TTS_DEVICE=auto`.
+  `_resolve_device()` uses CUDA when torch can initialise a device and falls
+  back to CPU otherwise; `/health` reports the actual `device`, and an explicit
+  `TTS_DEVICE=cuda` that cannot initialise fails into `degraded` instead of
+  silently downgrading. `TTS_DEVICE=cpu` forces CPU. `WHISPER_DEVICE` defaults
+  to `cpu` (`compute_type="int8"`; `cuda` opts into CTranslate2 `float16` and
+  its own CUDA/cuDNN requirements) so Whisper stays off the GPU and XTTS keeps
+  the card. Hosts without the nvidia runtime use the CPU overlay
+  `docker compose -f compose.yaml -f compose.cpu.yaml up -d --build`, which
+  removes the GPU reservation and sets `TTS_DEVICE=cpu` while reusing the same
+  image and `tts-models` volume.
+- **Persistent synthesis cache.** `SYNTH_CACHE_DIR` (default
+  `/models/cache/synth`, compose sets the same, inside the `tts-models` volume)
+  stores one `{sha256}.json` per voiced line with base64 WAV, duration and word
+  timings. The key covers cache version `v2`, exact text, language, XTTS model,
+  `WHISPER_MODEL`, SHA-256 of `ref.wav` and the XTTS voice settings, so changing
+  the alignment model, reference clip or settings cannot return stale
+  audio/words. Writes are atomic (`*.tmp` + replace); reads are best-effort
+  (missing/corrupt/unwritable entries warn and recompute). Stale `*.tmp` files
+  older than an hour are swept at startup like the output scratch directory;
+  existing `{key}.json` entries are **unbounded** (no entry cap) and are reclaimed
+  by deleting the directory (`docker compose exec tts-api rm -rf
+  /models/cache/synth`).
 - **Background bootstrap.** `TTS(...)` is built in a daemon thread from the
   startup handler, not at import time, so uvicorn listens immediately. `/health`
   reports `loading` → `healthy` (200) or `degraded` (503 with a `detail`), tracked
   independently for XTTS and Whisper. Log markers: `xtts: downloading…`,
   `xtts: ready in <s>`, `whisper model loaded: <name> (<device>)`.
-- **Alignment is `faster-whisper==1.2.1`** on CPU with `compute_type="int8"`;
-  `WHISPER_MODEL` is set to `base.en` in compose (code default the same) →
-  `Systran/faster-whisper-base.en`, ≈0.7 s per line; a value containing `/` is used
-  as an explicit HF repo id. `POST /synthesize`'s `language` reaches `align()`, but
-  the `base.en` checkpoint is English-only: faster-whisper logs
+- **Alignment is `faster-whisper==1.2.1`** on CPU by default (`WHISPER_DEVICE`
+  defaults to `cpu`, `compute_type="int8"`; `WHISPER_DEVICE=cuda` uses
+  CTranslate2 `float16`); `WHISPER_MODEL` is set to `base.en` in compose (code
+  default the same) → `Systran/faster-whisper-base.en`, ≈0.7 s per line; a value
+  containing `/` is used as an explicit HF repo id. It is also part of the synth
+  cache key. `POST /synthesize`'s `language` reaches `align()`, but the `base.en`
+  checkpoint is English-only: faster-whisper logs
   `The current model is English-only but the language parameter is set to 'de';
   using 'en' instead.` and `words` for non-English audio stay English text. The
   product path never sends a language.
 - **`ref.wav` is the trimmed speaker reference**: 24 s, 1.15 MB, mono 24 kHz
   16-bit PCM (was 86 MB / 8:09 stereo 44.1 kHz), cut from the same speaker and
   accepted by ear.
-- The image is `petergriffin/tts-api:local`, ≈3.0 GB on disk
-  (`docker image inspect .Size` = 2,988,254,699 B) / ≈670 MB compressed, with no
-  model weights in it.
+- **Measured timings** (2026-12-15, this host, `/health` → `device: cuda`,
+  `whisper: base.en` on CPU): fresh 5-line `/synthesize_batch_stream` returned
+  segment 0 at **2.8 s**, then +1.6 s / +1.9 s / +1.5 s / +1.5 s, total **9.2 s**;
+  the identical cached repeat returned segment 0 at 55 ms and all 5 by 73 ms.
+  Through the backend `:3000` stream, OpenCode dialogue took 21.4 s, the first
+  segment followed 1.46 s later (2.9 s after dialogues), and 3 segments + `done`
+  completed in order at 25.2 s. CPU fallback costs ~10 s/line (~17 lines ≈170 s),
+  which is why the backend voice read timeout is 300 s.
+- The image is `petergriffin/tts-api:local`, ≈12.7 GB on disk with the CUDA
+  torch/torchaudio and nvidia runtime libraries (`docker image inspect .Size` =
+  12,720,335,757 B), with no model weights in it; the previous CPU-only image
+  was ≈3.0 GB.
 
 ## Key files
 
@@ -99,12 +171,12 @@ subtitles.
 | Word timings (faster-whisper `base.en`) | `voice_service/aligner.py` |
 | Config / timeouts | `backend/backend/src/main/resources/application.properties`, `backend/backend/src/main/java/org/petergriffin/backend/config/config.java` |
 | Dev CORS | `backend/backend/src/main/java/org/petergriffin/backend/config/WebConfig.java` |
-| TTS model + `/synthesize` | `voice_service/main.py` (XTTS v2 via `coqui-tts==0.27.1`; `ref.wav` = trimmed 24 s, 1.15 MB speaker reference) |
+| TTS model, `/synthesize*`, synth cache | `voice_service/main.py` (XTTS v2 via `coqui-tts==0.27.1`; `ref.wav` = trimmed 24 s, 1.15 MB speaker reference) |
 | API client | `frontend/src/api/reel.js` |
 | UI components | `frontend/src/components/` (`InputForm`, `Loading`, `ReelPlayer`) |
 | Playback + word highlight | `frontend/src/components/ReelPlayer.jsx` |
 | Prod web serving | `frontend/nginx.conf`, `frontend/Dockerfile` |
-| Container wiring | `compose.yaml`, `backend/backend/Dockerfile`, `voice_service/Dockerfile` |
+| Container wiring | `compose.yaml`, `compose.cpu.yaml`, `backend/backend/Dockerfile`, `voice_service/Dockerfile` |
 
 ## Data model
 
@@ -118,6 +190,12 @@ No database. In-memory/on-disk only:
   start/end seconds, clip-relative floats taken from Whisper
 - Generated audio: `voice_storage/{uuid}.wav`, deleted per request, so the
   directory is empty once a reel finishes
+- Dialogue cache: process-local in-memory access-order LRU (max 32) keyed by
+  `(promptContent, promptSettings)`, immutable line snapshots, successful calls
+  only; cleared on backend restart
+- Synth cache: `SYNTH_CACHE_DIR/{sha256}.json` in the `tts-models` volume, one
+  WAV + duration + words entry per content/settings key; best-effort atomic
+  writes, unbounded entry count
 
 ## Commands
 
@@ -126,6 +204,7 @@ No database. In-memory/on-disk only:
 | `npm run setup` | install frontend dependencies |
 | `npm run dev` | Vite dev server on 5173 (dev only) |
 | `docker compose up -d` | `web` (3000) + backend (8080) + TTS API (8000); reuses the built images (no rebuild — `--build`/`npm run deploy` rebuild) |
+| `docker compose -f compose.yaml -f compose.cpu.yaml up -d --build` | CPU-only host override: same stack with the GPU reservation removed and `TTS_DEVICE=cpu` |
 | `npm run check` | frontend lint+build (Linux-safe), backend tests (fails if 0 execute), python syntax (`compileall voice_service`) |
 | `npm run doctor` | consistency and toolchain checks |
 | `npm run smoke` | probe ports 8080 and 8000 |
@@ -143,7 +222,12 @@ No database. In-memory/on-disk only:
 | `GITHUB_TOKEN` | passed to the backend; legacy GitHub Models path is unused | compose sets it |
 | `VOICE_URL` | TTS base URL (`http://tts-api:8000` in compose) | yes |
 | `VOICE_STORAGE` | directory the backend writes/reads generated WAV files in | yes |
-| `WHISPER_MODEL` | alignment checkpoint for faster-whisper; compose sets `base.en` → `Systran/faster-whisper-base.en`, a value with `/` is an explicit HF repo id | compose sets it |
+| `VOICE_CONNECT_TIMEOUT_MS` | backend TTS connect timeout in ms (default `5000`) | no |
+| `VOICE_READ_TIMEOUT_MS` | backend TTS read timeout in ms (default `300000`, covers one CPU-fallback `/synthesize_batch`) | no |
+| `WHISPER_MODEL` | alignment checkpoint for faster-whisper; compose sets `base.en` → `Systran/faster-whisper-base.en`, a value with `/` is an explicit HF repo id; part of the synth cache key | compose sets it |
+| `WHISPER_DEVICE` | faster-whisper device; default `cpu` (`int8`), `cuda` opts into CTranslate2 `float16` | no |
+| `TTS_DEVICE` | XTTS device request: `auto` (default, CUDA when available else CPU), `cuda` (fail loud if unavailable), `cpu`; `compose.cpu.yaml` sets `cpu` | compose sets `auto` |
+| `SYNTH_CACHE_DIR` | persistent synth cache dir; default and compose `/models/cache/synth` (in `tts-models` volume) | compose sets it |
 | `TTS_HOME` | Coqui model dir; compose sets `/models` (XTTS v2 lands in `/models/tts/…`) | compose sets it |
 | `HF_HOME` | Hub cache; compose sets `/models/hf` (faster-whisper checkpoint) | compose sets it |
 | `XDG_CACHE_HOME` | other model/tool caches; compose sets `/models/cache` | compose sets it |
@@ -156,6 +240,7 @@ No database. In-memory/on-disk only:
 | Target | How |
 |---|---|
 | Local / single host | `docker compose up -d --build` ⇒ `http://localhost:3000` (single origin: nginx serves the UI and proxies `/api`; backend 8080 and TTS 8000 stay published for debugging) — see `docs/RELEASE.md` |
+| Local / single host without NVIDIA runtime | `docker compose -f compose.yaml -f compose.cpu.yaml up -d --build` ⇒ same URLs, CPU synthesis (`TTS_DEVICE=cpu`), no GPU device request |
 | Hosted | not configured yet |
 
 ## Gotchas
@@ -174,9 +259,11 @@ No database. In-memory/on-disk only:
   settings.
 - **The backend image uses `eclipse-temurin:17-*`**; the old `openjdk:` tags no
   longer exist, so `backend/backend/Dockerfile` must not go back to them.
-- **Dev CORS allows only `http://localhost:5173`** (`config/WebConfig.java`, no
-  wildcard). A new dev origin has to be added there explicitly; production goes
-  through the nginx single origin and needs no CORS at all.
+- **Local CORS allows `http://localhost:5173` (Vite dev) and
+  `http://localhost:3000` (nginx single-origin stack)** (`config/WebConfig.java`,
+  no wildcard). Unknown origins are still rejected by the negative preflight; a
+  new local origin has to be added there explicitly. Production should be
+  same-origin and needs no CORS at all.
 - **Audio is deleted after each request** (`ReelService` `finally` →
   `VoiceService.deleteArtifact`), so `voice_storage/` should be empty after a
   successful reel. The TTS service also unlinks its own
@@ -186,7 +273,19 @@ No database. In-memory/on-disk only:
   the first start into the `tts-models` volume (`docker volume ls` →
   `peter-griffin_tts-models`). That first start takes ≈2.5 min (`xtts: ready in
   148.3s` plus the Whisper fetch) and `/health` answers 503 `loading` in
-  milliseconds meanwhile; later starts download nothing and are healthy in ≈30 s.
+  milliseconds meanwhile; later starts download nothing and are healthy in ≈15–30 s.
+- **Default `compose.yaml` requires the NVIDIA container runtime** for the
+  `tts-api` GPU reservation even though `TTS_DEVICE=auto` supports CPU. On a host
+  without the nvidia runtime use `compose.cpu.yaml`
+  (`docker compose -f compose.yaml -f compose.cpu.yaml ...`): it removes the GPU
+  device request and sets `TTS_DEVICE=cpu`. `docker compose config` shows
+  `driver: nvidia` under reservations; adding `-f compose.cpu.yaml` leaves no
+  `devices` entry.
+- **The backend voice read timeout is 300 s** (`app.api.voice-read-timeout-ms`),
+  because `createReel` posts the whole reel to `/synthesize_batch` in one request
+  and CPU fallback costs ~10 s per line. Raise `VOICE_READ_TIMEOUT_MS` if a reel
+  can exceed ~30 CPU lines; the stream path reads NDJSON incrementally but shares
+  the same per-read socket timeout.
 - **`docker compose up -d` does not rebuild.** Compose builds only when the image
   named by `image:` (`petergriffin/tts-api:local`) is absent; rebuilds stay
   explicit (`docker compose up -d --build`, or `npm run deploy`). A cached

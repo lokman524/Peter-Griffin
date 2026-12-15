@@ -20,6 +20,9 @@ services:
       - TTS_HOME=/models
       - HF_HOME=/models/hf
       - XDG_CACHE_HOME=/models/cache
+      # Persistent synthesis cache for identical voiced lines (L2 in the reels
+      # speedup); lives next to the other model caches in the same volume.
+      - SYNTH_CACHE_DIR=/models/cache/synth
       # Non-interactive replacement for the removed `echo "y" |` pipe; without it
       # XTTS v2 (tos_required) calls input() and blocks forever in a container.
       - COQUI_TOS_AGREED=1
@@ -27,6 +30,18 @@ services:
       # set here so the model is visible in compose and a `tiny.en` experiment is
       # a one-line edit.
       - WHISPER_MODEL=base.en
+      # `auto` uses CUDA when torch sees the reserved GPU below and falls back
+      # to CPU when it does not; `/health` reports the device actually in use.
+      - TTS_DEVICE=auto
+    # Reserve the host NVIDIA GPU for XTTS (Docker's nvidia runtime passes the
+    # device and driver through). Whisper stays on CPU (WHISPER_DEVICE default).
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
     # A crashed uvicorn or a host reboot must not leave TTS silently dead.
     restart: unless-stopped
     # Stdlib-only probe: T1 removed `curl` from the image. `start_period: 600s`
@@ -48,6 +63,10 @@ services:
       - GITHUB_TOKEN=${GITHUB_TOKEN}
       - VOICE_URL=http://tts-api:8000
       - VOICE_STORAGE=/app/voice_storage
+      # 300 s default read timeout so a CPU-fallback /synthesize_batch of ~17
+      # lines (~10 s each) is not cut off; override in .env for longer reels.
+      - VOICE_CONNECT_TIMEOUT_MS=${VOICE_CONNECT_TIMEOUT_MS:-5000}
+      - VOICE_READ_TIMEOUT_MS=${VOICE_READ_TIMEOUT_MS:-300000}
       - OPENCODE_API_KEY=${OPENCODE_API_KEY:-}
       - OPENCODE_CHAT_URL=${OPENCODE_CHAT_URL:-https://opencode.ai/inference/go/openai/v1/chat/completions}
       - OPENCODE_MODEL=${OPENCODE_MODEL:-deepseek-v4.1-flash}

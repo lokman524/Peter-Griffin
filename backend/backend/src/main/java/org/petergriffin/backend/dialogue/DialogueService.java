@@ -11,7 +11,9 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -36,6 +38,11 @@ public class DialogueService {
 
     private static final Logger log = LoggerFactory.getLogger(DialogueService.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final int CACHE_MAX_ENTRIES = 32;
+
+    /** Exact request identity: the provider payload is built from these two strings. */
+    private record CacheKey(String content, String settings) {
+    }
 
     private final String apiKey;
     private final String chatUrl;
@@ -43,6 +50,15 @@ public class DialogueService {
     private final int connectTimeoutMs;
     private final int readTimeoutMs;
     private final String userAgent;
+    // Bounded access-order LRU of successful dialogue results. Values are
+    // immutable snapshots; every read hands out a fresh mutable copy.
+    private final Map<CacheKey, List<String>> dialogueCache =
+            new LinkedHashMap<>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<CacheKey, List<String>> eldest) {
+                    return size() > CACHE_MAX_ENTRIES;
+                }
+            };
 
     public DialogueService(
             @Value("${app.api.opencode-key:}") String apiKey,
@@ -60,13 +76,19 @@ public class DialogueService {
     }
 
     public List<String> GenerateDialogues(Prompt prompt) throws Exception {
-        // One session per reel request: fresh value each call, never stored or logged.
-        String session = "ses_" + UUID.randomUUID().toString().replace("-", "");
-
         if (apiKey == null || apiKey.isBlank()) {
             throw new DialogueServiceException(
                     "OPENCODE_API_KEY is not set; create a personal OpenCode API key and put it in .env");
         }
+
+        CacheKey cacheKey = new CacheKey(prompt.getPromptContent(), prompt.getPromptSettings());
+        List<String> cached = cacheGet(cacheKey);
+        if (cached != null) {
+            return cached;
+        }
+
+        // One session per provider request: fresh value each call, never stored or logged.
+        String session = "ses_" + UUID.randomUUID().toString().replace("-", "");
 
         JSONObject payload = new JSONObject();
         payload.put("model", model);
@@ -116,7 +138,11 @@ public class DialogueService {
                         "dialogue provider response had no choices[0].message.content");
             }
 
-            return new ArrayList<>(Arrays.asList(content.split("/")));
+            List<String> lines = new ArrayList<>(Arrays.asList(content.split("/")));
+            // Only successful provider results are cached; every failure above
+            // throws before reaching here.
+            cachePut(cacheKey, lines);
+            return new ArrayList<>(lines);
         } catch (DialogueServiceException e) {
             throw e;
         } catch (SocketTimeoutException e) {
@@ -129,6 +155,22 @@ public class DialogueService {
             if (conn != null) {
                 conn.disconnect();
             }
+        }
+    }
+
+    /** Returns a fresh copy of a cached line list, or null on a miss. */
+    private List<String> cacheGet(CacheKey key) {
+        synchronized (dialogueCache) {
+            List<String> cached = dialogueCache.get(key);
+            return cached == null ? null : new ArrayList<>(cached);
+        }
+    }
+
+    /** Stores an immutable snapshot; never logs the key or prompt content. */
+    private void cachePut(CacheKey key, List<String> lines) {
+        List<String> snapshot = List.copyOf(lines);
+        synchronized (dialogueCache) {
+            dialogueCache.put(key, snapshot);
         }
     }
 

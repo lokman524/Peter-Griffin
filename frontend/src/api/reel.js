@@ -40,6 +40,18 @@ async function readErrorBody(response) {
   return null;
 }
 
+/** Build the ReelApiError for a non-OK HTTP response. */
+async function toHttpError(response) {
+  const body = await readErrorBody(response);
+  const stage = typeof body?.stage === "string" ? body.stage : null;
+  const fallback = `The reel request failed with HTTP ${response.status}.`;
+  const message =
+    typeof body?.message === "string" && body.message.trim()
+      ? body.message.trim()
+      : fallback;
+  return new ReelApiError(message, { status: response.status, stage });
+}
+
 /**
  * POST `{promptContent}` to `/api/v1/reel/generate_reel`.
  *
@@ -64,22 +76,150 @@ export async function generateReel(promptContent, { signal } = {}) {
   }
 
   if (!response.ok) {
-    const body = await readErrorBody(response);
-    const stage = typeof body?.stage === "string" ? body.stage : null;
-    const fallback = `The reel request failed with HTTP ${response.status}.`;
-    const message =
-      typeof body?.message === "string" && body.message.trim()
-        ? body.message.trim()
-        : fallback;
-    throw new ReelApiError(message, { status: response.status, stage });
+    throw await toHttpError(response);
   }
 
   try {
     return await response.json();
   } catch {
     throw new ReelApiError("The reel API returned a body that is not JSON.", {
-      status: response.status,
       stage: "reel",
     });
+  }
+}
+
+/**
+ * POST `{promptContent}` to `/api/v1/reel/generate_reel/stream` and consume
+ * the NDJSON event stream:
+ *   {"type":"dialogues","dialogues":[...]}
+ *   {"type":"segment","index":n,"element":{"content":{...}}}
+ *   {"type":"done"} or {"type":"error","stage":...,"message":...}
+ *
+ * `onDialogues(dialogues)`, `onSegment(index, element)` and `onDone()` fire as
+ * events arrive. Rejects with `ReelApiError` on HTTP, stream error events,
+ * malformed lines and a clean EOF without a `done` event. Stream-level errors
+ * carry no HTTP status (only a real non-OK response has one); `AbortError`
+ * passes through untouched.
+ */
+export async function generateReelStream(
+  promptContent,
+  { signal, onDialogues, onSegment, onDone } = {},
+) {
+  let response;
+  try {
+    response = await fetch(`${API_BASE}/api/v1/reel/generate_reel/stream`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ promptContent }),
+      signal,
+    });
+  } catch (cause) {
+    if (cause?.name === "AbortError") throw cause;
+    throw new ReelApiError(
+      `Could not reach the reel API: ${cause?.message ?? "network error"}`,
+    );
+  }
+
+  if (!response.ok) {
+    throw await toHttpError(response);
+  }
+
+  if (!response.body || typeof response.body.getReader !== "function") {
+    throw new ReelApiError("The reel API did not return a streaming body.", {
+      stage: "reel",
+    });
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let sawDone = false;
+
+  const handleLine = (rawLine) => {
+    const line = rawLine.replace(/\r$/, "").trim();
+    if (!line) return;
+
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      throw new ReelApiError("The reel API stream contained invalid JSON.", {
+        stage: "reel",
+      });
+    }
+    if (!event || typeof event !== "object") return;
+
+    switch (event.type) {
+      case "dialogues":
+        onDialogues?.(Array.isArray(event.dialogues) ? event.dialogues : []);
+        break;
+      case "segment":
+        onSegment?.(event.index, event.element);
+        break;
+      case "done":
+        sawDone = true;
+        onDone?.();
+        break;
+      case "error": {
+        const stage = typeof event.stage === "string" ? event.stage : null;
+        const fallback = "The reel stream failed.";
+        const message =
+          typeof event.message === "string" && event.message.trim()
+            ? event.message.trim()
+            : fallback;
+        throw new ReelApiError(message, { stage });
+      }
+      default:
+        break;
+    }
+  };
+
+  let buffer = "";
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let newlineIndex;
+      while (!sawDone && (newlineIndex = buffer.indexOf("\n")) !== -1) {
+        const line = buffer.slice(0, newlineIndex);
+        buffer = buffer.slice(newlineIndex + 1);
+        handleLine(line);
+      }
+      if (sawDone) break;
+    }
+    if (!sawDone) {
+      buffer += decoder.decode();
+      if (buffer.trim()) handleLine(buffer);
+    }
+    if (!sawDone) {
+      throw new ReelApiError("The reel stream ended before the reel was complete.", {
+        stage: "reel",
+      });
+    }
+  } catch (cause) {
+    if (cause instanceof ReelApiError) {
+      try {
+        await reader.cancel();
+      } catch {
+        // The stream may already be closed.
+      }
+      throw cause;
+    }
+    if (cause?.name === "AbortError") throw cause;
+    if (signal?.aborted) {
+      const error = new Error("The reel request was aborted.");
+      error.name = "AbortError";
+      throw error;
+    }
+    throw new ReelApiError(
+      `The reel stream failed: ${cause?.message ?? "network error"}`,
+      { stage: "reel" },
+    );
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore an already released or pending reader.
+    }
   }
 }

@@ -8,15 +8,18 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 public class WebConfig implements WebMvcConfigurer {
 
     /**
-     * Dev-only CORS: the Vite dev server origin is allowed to call the API
-     * directly. The origin is listed explicitly and never as {@code *}, which
-     * keeps the negative preflight in AC 9 honest. Production traffic goes
-     * through the nginx single origin, so it needs no CORS at all.
+     * Dev/local CORS: two local origins are allowed to call the API — the Vite
+     * dev server on {@code http://localhost:5173} and the nginx single-origin
+     * stack on {@code http://localhost:3000} (the browser still sends
+     * {@code Origin: http://localhost:3000} through the proxy). Each origin is
+     * listed explicitly and never as {@code *}, so the negative preflight in
+     * AC 9 still rejects unknown origins. Production is served same-origin and
+     * needs no CORS at all.
      */
     @Override
     public void addCorsMappings(CorsRegistry registry) {
         registry.addMapping("/api/**")
-                .allowedOrigins("http://localhost:5173")
+                .allowedOrigins("http://localhost:5173", "http://localhost:3000")
                 .allowedMethods("GET", "POST", "OPTIONS")
                 .allowedHeaders("Content-Type")
                 .maxAge(3600);

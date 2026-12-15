@@ -5,10 +5,13 @@ import org.petergriffin.backend.prompt.Prompt;
 import org.petergriffin.backend.voice.VoiceServiceException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 @RestController
@@ -75,6 +78,33 @@ public class ReelController {
         } catch (Exception e) {
             return failure(HttpStatus.INTERNAL_SERVER_ERROR, "reel", e.getMessage());
         }
+    }
+
+    /**
+     * Streaming variant of {@link #generateReel(Prompt)}: the dialogue stage
+     * still runs before headers are sent (so its failure stays a 502
+     * {"stage":"dialogue"}), then the body is NDJSON events:
+     * dialogues, per-segment events in sequence order, and done — or a
+     * stage-tagged error event if the voice/reel stage fails mid-stream.
+     */
+    @PostMapping(path = "/generate_reel/stream")
+    public ResponseEntity<StreamingResponseBody> generateReelStream(@RequestBody Prompt prompt) {
+        // Runs before any headers are sent: a DialogueServiceException is handled
+        // below as the same 502 {"stage":"dialogue"} the non-streaming path returns.
+        List<String> dialogues = reelService.generateDialogues(prompt);
+        if (dialogues == null) {
+            throw new DialogueServiceException(
+                    "dialogue stage failed: no dialogue lines were produced", null);
+        }
+        StreamingResponseBody body = outputStream -> reelService.streamReel(dialogues, outputStream);
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType("application/x-ndjson"))
+                .body(body);
+    }
+
+    @ExceptionHandler(DialogueServiceException.class)
+    public ResponseEntity<Object> dialogueFailure(DialogueServiceException e) {
+        return failure(HttpStatus.BAD_GATEWAY, "dialogue", e.getMessage());
     }
 
     /** Stage-tagged 5xx body; the spec deliberately stops at status + stage. */

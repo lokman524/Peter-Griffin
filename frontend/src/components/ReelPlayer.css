@@ -1,51 +1,539 @@
+/*
+ * ReelPlayer — vertical 9:16 reel stage for the ready reel.
+ * Tokens live in `src/styles/global.css`.
+ */
+
 .reel-player {
-  margin-top: 20px;
-  padding: 20px 24px;
-  border-radius: 12px;
-  background: #fff;
-  box-shadow: 0 12px 25px rgba(0, 0, 0, 0.1);
-}
-
-.reel-player h2 {
-  margin: 0 0 15px;
-  font-size: 1.3rem;
-  font-weight: 700;
-  text-align: center;
-  color: #2c3e50;
-}
-
-.reel-player audio {
   width: 100%;
+  max-width: 380px;
+  min-width: 0;
+  margin-inline: auto;
+  padding-bottom: var(--sp-4);
 }
 
+/* Phone-like 9:16 stage with gameplay background video */
+.reel-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 9 / 16;
+  min-width: 0;
+  overflow: hidden;
+  isolation: isolate;
+  color-scheme: dark;
+  background: #050507;
+  border: 3px solid #050507;
+  border-radius: 28px;
+  box-shadow: 0 0 0 2px var(--ink-500), 0 22px 44px rgba(0, 0, 0, 0.55);
+}
+
+.reel-bg-video {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+
+/* Gradient scrim keeps top/bottom overlays and captions legible over gameplay */
+.reel-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(6, 6, 12, 0.72) 0%,
+    rgba(6, 6, 12, 0.18) 22%,
+    rgba(6, 6, 12, 0.12) 46%,
+    rgba(6, 6, 12, 0.72) 78%,
+    rgba(6, 6, 12, 0.95) 100%
+  );
+}
+
+/* Top overlay: brand/username, playing-only ON AIR lamp, segment counter */
+.reel-topbar {
+  position: absolute;
+  z-index: 4;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  min-width: 0;
+  padding: 12px 12px 0;
+  color: #fff;
+}
+
+.reel-username {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.reel-avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  font-family: var(--font-display);
+  font-weight: var(--weight-display);
+  font-size: 0.58rem;
+  letter-spacing: 0.02em;
+  color: var(--ink-950);
+  background: var(--tomato);
+  border: 2px solid #fff;
+  border-radius: 50%;
+}
+
+.reel-username-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
+}
+
+.reel-top-meta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: none;
+  min-width: 0;
+}
+
+.reel-lamp {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: 3px var(--sp-2);
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: var(--tracking-overline);
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--stage-text);
+  background: rgba(14, 13, 20, 0.72);
+  border: 1px solid rgba(253, 243, 225, 0.4);
+  border-radius: var(--r-pill);
+}
+
+.reel-lamp-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--tomato);
+  border: 1px solid rgba(0, 0, 0, 0.7);
+}
+
+/* Lamp pulses only while audio is actually playing. */
+.reel-lamp-live .reel-lamp-dot {
+  animation: on-air-pulse 1.4s var(--ease) infinite;
+}
+
+@keyframes on-air-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.reel-seg-mono {
+  flex: none;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: var(--tracking-overline);
+  white-space: nowrap;
+  color: var(--mustard);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
+}
+
+/* Reel captions: large overlay text over the gameplay video */
 .reel-caption {
-  min-height: 60px;
-  margin-top: 15px;
-  padding: 12px 16px;
-  border-radius: 8px;
-  background: #2c3e50;
-  color: #ecf0f1;
-  font-size: 1.05rem;
-  line-height: 1.6;
+  position: absolute;
+  z-index: 2;
+  left: 14px;
+  right: 14px;
+  top: 42%;
+  transform: translateY(-50%);
+  min-width: 0;
+  min-height: calc(2 * 1.18em);
+  font-family: var(--font-display);
+  font-weight: var(--weight-display);
+  font-size: clamp(1.4rem, 4.2vw, 2rem);
+  line-height: 1.18;
+  letter-spacing: var(--tracking-display);
+  text-align: center;
+  color: #fff;
+  overflow-wrap: anywhere;
+  text-shadow:
+    0 1px 0 #000,
+    0 2px 0 #000,
+    0 4px 12px rgba(0, 0, 0, 0.95),
+    0 0 24px rgba(0, 0, 0, 0.8);
 }
 
 .reel-word {
-  color: #ecf0f1;
-  transition: color 0.15s ease;
+  color: #fff;
+  border-radius: 5px;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 
 .reel-word-active {
-  color: #2ecc71;
-  font-weight: 700;
+  padding: 0 0.1em;
+  color: var(--ink-950);
+  background: var(--mustard);
+  font-weight: var(--weight-display);
+  text-shadow: none;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 
 .reel-caption-text {
-  color: #bdc3c7;
+  color: var(--stage-text);
 }
 
-.reel-progress {
-  margin-top: 10px;
-  font-size: 0.9rem;
+/* <audio> stays in the DOM (no native controls) and is driven by custom controls */
+.reel-audio {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Bottom overlay: controls + reel progress over the bottom gradient */
+.reel-bottom {
+  position: absolute;
+  z-index: 4;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+  padding: 0 12px 14px;
+}
+
+/* Custom accessible transport controls: play + replay left, volume right */
+.reel-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+/* Volume cluster: slider revealed on hover/focus or pinned open by a click, mute button anchored right */
+.reel-volume {
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+  width: fit-content;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.reel-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 var(--sp-3);
+  color: #fff;
+  background: rgba(14, 13, 20, 0.68);
+  border: 2px solid rgba(253, 243, 225, 0.35);
+  border-radius: var(--r-pill);
+  font-family: var(--font-body);
+  font-weight: 700;
+  line-height: 1.1;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.reel-btn:hover:not(:disabled) {
+  background: rgba(14, 13, 20, 0.92);
+  border-color: var(--mustard);
+}
+
+.reel-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.reel-btn:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.reel-btn-icon {
+  flex: none;
+  padding: 0;
+}
+
+.reel-btn-icon svg {
+  width: 22px;
+  height: 22px;
+}
+
+.reel-btn-primary {
+  color: var(--ink-950);
+  background: var(--mustard);
+  border-color: var(--ink-950);
+  font-family: var(--font-display);
+  font-weight: var(--weight-display);
+  letter-spacing: var(--tracking-overline);
+  text-transform: uppercase;
+}
+
+.reel-btn-primary:hover:not(:disabled) {
+  background: var(--cream-200);
+  border-color: var(--ink-950);
+  color: var(--ink-950);
+}
+
+/* Sliders: global reel timeline, volume */
+.reel-global {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.reel-global-input,
+.reel-volume-input {
+  -webkit-appearance: none;
+  appearance: none;
+  min-width: 0;
+  height: 44px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.reel-global-input {
+  flex: 1 1 auto;
+}
+
+/* Volume fill uses teal; the global timeline keeps the mustard fill. */
+.reel-volume-input {
+  --reel-fill-color: var(--teal);
+  flex: 0 0 auto;
+  width: 0;
+  margin-right: 0;
+  max-width: 100%;
+  opacity: 0;
+  pointer-events: none;
+  transition: width var(--dur-fast) var(--ease), margin-right var(--dur-fast) var(--ease),
+    opacity var(--dur-fast) var(--ease);
+}
+
+.reel-volume:hover .reel-volume-input,
+.reel-volume:focus-within .reel-volume-input,
+.reel-volume-open .reel-volume-input,
+.reel-volume-input:focus-visible {
+  width: min(96px, 32vw);
+  margin-right: var(--sp-2);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.reel-global-input::-webkit-slider-runnable-track,
+.reel-volume-input::-webkit-slider-runnable-track {
+  height: 8px;
+  border-radius: var(--r-pill);
+  background: linear-gradient(
+    to right,
+    var(--reel-fill-color, var(--mustard)) 0,
+    var(--reel-fill-color, var(--mustard)) var(--reel-fill, 0%),
+    rgba(253, 243, 225, 0.28) var(--reel-fill, 0%),
+    rgba(253, 243, 225, 0.28) 100%
+  );
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.4);
+}
+
+.reel-global-input::-webkit-slider-thumb,
+.reel-volume-input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  margin-top: -5px;
+  border: 2px solid var(--ink-950);
+  border-radius: 50%;
+  background: var(--cream-100);
+}
+
+.reel-global-input::-moz-range-track,
+.reel-volume-input::-moz-range-track {
+  height: 8px;
+  border-radius: var(--r-pill);
+  background: linear-gradient(
+    to right,
+    var(--reel-fill-color, var(--mustard)) 0,
+    var(--reel-fill-color, var(--mustard)) var(--reel-fill, 0%),
+    rgba(253, 243, 225, 0.28) var(--reel-fill, 0%),
+    rgba(253, 243, 225, 0.28) 100%
+  );
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.4);
+}
+
+.reel-global-input::-moz-range-thumb,
+.reel-volume-input::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--ink-950);
+  border-radius: 50%;
+  background: var(--cream-100);
+}
+
+.reel-global-input:disabled,
+.reel-volume-input:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.reel-global-input:disabled::-webkit-slider-thumb,
+.reel-volume-input:disabled::-webkit-slider-thumb {
+  background: var(--ink-500);
+}
+
+.reel-global-input:disabled::-moz-range-thumb,
+.reel-volume-input:disabled::-moz-range-thumb {
+  background: var(--ink-500);
+}
+
+.reel-global-input:focus-visible,
+.reel-volume-input:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+
+.reel-time {
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+  color: var(--stage-text);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
+}
+
+.reel-global-time {
+  flex: none;
+}
+
+/* Autoplay-paused hint chip */
+.reel-press-play {
+  position: absolute;
+  z-index: 3;
+  left: 50%;
+  top: 56%;
+  transform: translate(-50%, -50%);
+  padding: 0 var(--sp-4);
+  white-space: nowrap;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5);
+}
+
+/* Complete / empty state endcard */
+.reel-endcard {
+  position: absolute;
+  z-index: 3;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-3);
+  min-width: 0;
+  padding: 64px 20px 104px;
   text-align: center;
-  color: #7f8c8d;
+  background: rgba(8, 8, 14, 0.55);
+}
+
+.reel-endcard-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: var(--weight-display);
+  font-size: clamp(1.6rem, 5vw, 2.1rem);
+  line-height: 1.1;
+  letter-spacing: var(--tracking-display);
+  color: #fff;
+  overflow-wrap: anywhere;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.9);
+}
+
+.reel-endcard-text {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-small);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--stage-text);
+  overflow-wrap: anywhere;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.9);
+}
+
+/* Segment text */
+.reel-progress-text {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--stage-text);
+  overflow-wrap: anywhere;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
+}
+
+/* Small screens: keep the 9:16 reel from outgrowing the single column */
+@media (max-width: 480px) {
+  .reel-player {
+    max-width: 340px;
+  }
+
+  .reel-stage {
+    border-radius: 24px;
+  }
+
+  .reel-caption {
+    left: 12px;
+    right: 12px;
+    font-size: clamp(1.25rem, 6vw, 1.6rem);
+  }
+
+  .reel-bottom {
+    padding: 0 10px 12px;
+  }
+
+  .reel-topbar {
+    padding: 10px 10px 0;
+  }
 }

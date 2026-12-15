@@ -19,34 +19,47 @@ RUN apt-get update \
 
 COPY requirements.txt .
 
-# The torch pins in the constraint file keep a transitive `torch` requirement
-# on the CPU wheel below instead of the CUDA one. (The old `setuptools<81` entry
-# is gone with openai-whisper, whose sdist was the only thing that needed it.)
-RUN printf 'torch==2.8.0+cpu\ntorchaudio==2.8.0+cpu\n' > /tmp/build-constraints.txt
+# The torch pins in the constraint file keep a transitive `torch` requirement on
+# the exact CUDA wheel below instead of resolving to another build. (The old
+# `setuptools<81` entry is gone with openai-whisper, whose sdist was the only
+# thing that needed it.)
+RUN printf 'torch==2.8.0+cu128\ntorchaudio==2.8.0+cu128\n' > /tmp/build-constraints.txt
 ENV PIP_CONSTRAINT=/tmp/build-constraints.txt
 
-# CPU-only torch first, from the CPU index. The default PyPI wheel drags in
-# ~4.5 GB of nvidia-* CUDA libraries this CPU-only service never uses.
+# CUDA-enabled torch first, from the cu128 index (compatible with the host
+# RTX 3060 / driver). The nvidia-* runtime libraries it links against arrive as
+# its transitive dependencies and are carried into the wheelhouse below; the
+# host passes libcuda through the nvidia container runtime at run time.
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install --extra-index-url https://download.pytorch.org/whl/cpu \
-        torch==2.8.0+cpu torchaudio==2.8.0+cpu
+    pip install --extra-index-url https://download.pytorch.org/whl/cu128 \
+        torch==2.8.0+cu128 torchaudio==2.8.0+cu128
 
 # Build the wheelhouse. The filtered requirements file drops the torch/torchaudio
-# lines so the bulk resolver cannot re-resolve them to the CUDA wheels; the two
-# +cpu wheels are downloaded explicitly instead. The nvidia assertion fails the
-# build if a CUDA wheel sneaks back in.
+# lines so the bulk resolver cannot re-resolve them to a different build; the two
+# +cu128 wheels are downloaded explicitly instead. The assertions fail the build
+# if a CPU-only torch wheel or a missing nvidia runtime wheel shows up.
 RUN --mount=type=cache,target=/root/.cache/pip \
     grep -viE '^(torch|torchaudio)[=<>! ]' requirements.txt > /tmp/requirements-wheel.txt \
     && pip wheel --wheel-dir /wheels \
-        --extra-index-url https://download.pytorch.org/whl/cpu \
+        --extra-index-url https://download.pytorch.org/whl/cu128 \
         -r /tmp/requirements-wheel.txt \
     && pip download --dest /wheels \
-        --extra-index-url https://download.pytorch.org/whl/cpu \
-        torch==2.8.0+cpu torchaudio==2.8.0+cpu \
-    && if ls /wheels | grep -qi '^nvidia'; then \
-        echo "ERROR: CUDA wheels in the wheelhouse:"; ls /wheels | grep -i '^nvidia'; exit 1; \
+        --extra-index-url https://download.pytorch.org/whl/cu128 \
+        torch==2.8.0+cu128 torchaudio==2.8.0+cu128 \
+    && if ls /wheels | grep -qiE '^torch(audio)?-2\.8\.0(\+|-).*cpu'; then \
+        echo "ERROR: CPU-only torch wheels in the wheelhouse:"; \
+        ls /wheels | grep -iE '^torch(audio)?-'; exit 1; \
     fi \
-    && echo "wheelhouse ok: no nvidia wheels"
+    && if ! ls /wheels | grep -qiE '^torch-2\.8\.0\+cu128'; then \
+        echo "ERROR: missing CUDA torch wheel:"; ls /wheels | grep -i '^torch-'; exit 1; \
+    fi \
+    && if ! ls /wheels | grep -qiE '^torchaudio-2\.8\.0\+cu128'; then \
+        echo "ERROR: missing CUDA torchaudio wheel:"; ls /wheels | grep -i '^torchaudio-'; exit 1; \
+    fi \
+    && if ! ls /wheels | grep -qi '^nvidia'; then \
+        echo "ERROR: CUDA torch selected but no nvidia wheels in the wheelhouse"; exit 1; \
+    fi \
+    && echo "wheelhouse ok: CUDA torch + nvidia wheels"
 
 # ---------------------------------------------------------------------------
 # Stage 2: runtime

@@ -19,6 +19,9 @@ import threading
 from faster_whisper import WhisperModel
 
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "base.en")
+# Keep Whisper on CPU by default: CUDA is reserved for XTTS and CTranslate2
+# needs its own CUDA/cuDNN libraries. Set WHISPER_DEVICE=cuda to opt in.
+WHISPER_DEVICE = (os.environ.get("WHISPER_DEVICE") or "cpu").strip().lower()
 
 # faster-whisper loads CTranslate2 checkpoints from the Hub, so a bare Whisper
 # name has to be mapped to its converted repo id.
@@ -60,12 +63,13 @@ def get_whisper():
         # preloaded model exists to prevent, and it holds the inference lock.
         if _whisper_error is not None:
             raise WhisperUnavailable(_whisper_error)
-        # One fixed configuration: the service is CPU-only, and int8 is what
-        # makes this faster and smaller than the torch CPU path.
-        device = "cpu"
+        # CPU default uses int8 (fast and small); an explicit CUDA opt-in uses
+        # float16 because CTranslate2 int8 is a CPU compute type.
+        device = WHISPER_DEVICE
+        compute_type = "int8" if device == "cpu" else "float16"
         repo_id = _repo_id(WHISPER_MODEL)
         try:
-            model = WhisperModel(repo_id, device=device, compute_type="int8")
+            model = WhisperModel(repo_id, device=device, compute_type=compute_type)
         except Exception as exc:
             _whisper_error = (
                 f"could not load whisper model '{repo_id}' on {device}: {exc}"
