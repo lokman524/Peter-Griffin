@@ -25,12 +25,20 @@ A full-stack application that converts text content into spoken dialogue with sy
 - Docker Desktop (for the backend + TTS services)
 - JDK 17 (only if you run the backend outside Docker)
 - Node.js 22+ and npm (frontend)
-- An `OPENROUTER_TOKEN` in a root `.env` (copy `.env.example`)
+- An `OPENCODE_API_KEY` in a root `.env` (copy `.env.example`)
+
+The backend splits text into dialogue with **OpenCode Go**, an OpenAI-compatible
+chat API. Create a personal key in the OpenCode Console (Account → Personal API
+keys) — it looks like `oc_sk_...` and is shown only once — and put it in `.env` as
+`OPENCODE_API_KEY`. The default model `deepseek-v4.1-flash` is covered by Go;
+override it with `OPENCODE_MODEL` and the endpoint with `OPENCODE_CHAT_URL`
+(default `https://opencode.ai/inference/go/openai/v1/chat/completions`). Only
+Go/paid models are usable: free-tier chat models answer `403` to external clients.
 
 ### Run the stack
 
 ```bash
-cp .env.example .env        # then fill in OPENROUTER_TOKEN
+cp .env.example .env        # then set OPENCODE_API_KEY
 docker compose up -d        # backend on :8080, TTS API on :8000
 
 npm run setup               # frontend deps

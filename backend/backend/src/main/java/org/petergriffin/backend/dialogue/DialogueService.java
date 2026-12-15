@@ -1,142 +1,185 @@
 package org.petergriffin.backend.dialogue;
 
-import java.io.IOException;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.List;
-
 import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
 import java.net.URL;
-import java.util.Map;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.UUID;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.json.JSONObject;
 import org.json.JSONArray;
-
+import org.json.JSONObject;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import org.petergriffin.backend.prompt.Prompt;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+/**
+ * Turns a prompt into dialogue lines with the OpenCode OpenAI-compatible chat
+ * API. The key, chat URL, model, timeouts and user agent come from
+ * configuration; every transport or provider failure is a
+ * {@link DialogueServiceException} tagged with the dialogue stage.
+ */
 @Service
 public class DialogueService {
 
-    @Value("${app.api.openrouter-token}")
-    private String key;
+    private static final Logger log = LoggerFactory.getLogger(DialogueService.class);
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    public List<String> GenerateDialogues(Prompt prompt) throws Exception {
+    private final String apiKey;
+    private final String chatUrl;
+    private final String model;
+    private final int connectTimeoutMs;
+    private final int readTimeoutMs;
+    private final String userAgent;
 
-        try{
-            /* Deprecated code using GITHUB MODELS
-            String endpoint = "https://models.github.ai/inference";
-            String model = "openai/gpt-4o-mini";
-
-            System.out.println("Authorizing");
-            ChatCompletionsClient client = new ChatCompletionsClientBuilder()
-                    .credential(new AzureKeyCredential(key))
-                    .endpoint(endpoint)
-                    .buildClient();
-
-            System.out.println("Authorized!!!!");;
-
-            System.out.println("Initializing Chat Prompt");
-            List<ChatRequestMessage> chatMessages = Arrays.asList(
-                    new ChatRequestSystemMessage(prompt.getPromptSettings()),
-                    new ChatRequestUserMessage(prompt.getPromptContent())
-            );
-
-            System.out.println("Selecting Model");
-            ChatCompletionsOptions chatCompletionsOptions = new ChatCompletionsOptions(chatMessages);
-            chatCompletionsOptions.setModel(model);
-
-            //Faced a problem where it was showing 401 unauthorized. FIXED: fuckhead didnt say we should use beta 5 of azure
-            System.out.println("Generating dialogues");
-            ChatCompletions completions = client.complete(chatCompletionsOptions);
-
-            System.out.println("Completed");
-            String resultingText = completions.getChoices().get(0).getMessage().getContent();
-
-            System.out.printf("%s.%n", resultingText);
-             */
-
-
-            URL url = new URL("https://openrouter.ai/api/v1/chat/completions");
-
-            System.out.println("Using API Token: " + key);
-
-            // Create the connection
-            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("POST");
-            conn.setRequestProperty("Content-Type", "application/json");
-            conn.setRequestProperty("Authorization", "Bearer " + key);
-            conn.setDoOutput(true);
-
-            // Create the JSON payload
-            JSONObject payload = new JSONObject();
-             payload.put("model", "deepseek/deepseek-chat-v3.1:free");
-            JSONArray messages = new JSONArray();
-            JSONObject message = new JSONObject();
-            message.put("role", "system");
-            message.put("content", prompt.getPromptSettings());
-            message.put("role", "user");
-            message.put("content", prompt.getPromptContent());
-            messages.put(message);
-            payload.put("messages", messages);
-
-            // Send the request
-            try (OutputStream os = conn.getOutputStream()) {
-                byte[] input = payload.toString().getBytes("utf-8");
-                os.write(input, 0, input.length);
-            }
-
-            // Read the response
-            int responseCode = conn.getResponseCode();
-            StringBuilder response = new StringBuilder();
-            try (BufferedReader br = new BufferedReader(
-                    new InputStreamReader(
-                            responseCode >= 200 && responseCode < 300
-                                    ? conn.getInputStream()
-                                    : conn.getErrorStream()))) {
-                String responseLine;
-                while ((responseLine = br.readLine()) != null) {
-                    response.append(responseLine);
-                }
-            }
-
-            // Output the response
-            System.out.println("Response Code: " + responseCode);
-            System.out.println("Response: " + response.toString());
-
-            if (responseCode != 200) {
-                throw new Exception("Response code: " + responseCode + ", response: " + response);
-            }
-
-            String parsedResposne = "";
-            ObjectMapper mapper = new ObjectMapper();
-            Map<String, Object> jsonResponse = mapper.readValue(response.toString(), Map.class);
-            List<Map<String, Object>> choices = (List<Map<String, Object>>) jsonResponse.get("choices");
-            if (choices != null && !choices.isEmpty()) {
-                Map<String, Object> messageObj = (Map<String, Object>) choices.get(0).get("message");
-                String content = (String) messageObj.get("content");
-                System.out.println("Assistant Response: " + content);
-                parsedResposne = content;
-            } else {
-                System.out.println("No choices found in response");
-            }
-
-            List<String> dialogues = new ArrayList<>(Arrays.asList(parsedResposne.toString().split("/")));
-
-            // Close the connection
-            conn.disconnect();
-
-            return dialogues;
-        }catch (Exception e){
-            throw new RuntimeException(e);
-        }
-
+    public DialogueService(
+            @Value("${app.api.opencode-key:}") String apiKey,
+            @Value("${app.api.opencode-chat-url:https://opencode.ai/inference/go/openai/v1/chat/completions}") String chatUrl,
+            @Value("${app.api.opencode-model:deepseek-v4.1-flash}") String model,
+            @Value("${app.api.opencode-connect-timeout-ms:10000}") int connectTimeoutMs,
+            @Value("${app.api.opencode-read-timeout-ms:120000}") int readTimeoutMs,
+            @Value("${app.api.opencode-user-agent:peter-griffin/1.0}") String userAgent) {
+        this.apiKey = apiKey;
+        this.chatUrl = chatUrl;
+        this.model = model;
+        this.connectTimeoutMs = connectTimeoutMs;
+        this.readTimeoutMs = readTimeoutMs;
+        this.userAgent = userAgent;
     }
 
+    public List<String> GenerateDialogues(Prompt prompt) throws Exception {
+        // One session per reel request: fresh value each call, never stored or logged.
+        String session = "ses_" + UUID.randomUUID().toString().replace("-", "");
+
+        if (apiKey == null || apiKey.isBlank()) {
+            throw new DialogueServiceException(
+                    "OPENCODE_API_KEY is not set; create a personal OpenCode API key and put it in .env");
+        }
+
+        JSONObject payload = new JSONObject();
+        payload.put("model", model);
+        JSONArray messages = new JSONArray();
+        JSONObject systemMessage = new JSONObject();
+        systemMessage.put("role", "system");
+        systemMessage.put("content", prompt.getPromptSettings());
+        messages.put(systemMessage);
+        JSONObject userMessage = new JSONObject();
+        userMessage.put("role", "user");
+        userMessage.put("content", prompt.getPromptContent());
+        messages.put(userMessage);
+        payload.put("messages", messages);
+
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(chatUrl);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(connectTimeoutMs);
+            conn.setReadTimeout(readTimeoutMs);
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("Authorization", "Bearer " + apiKey);
+            conn.setRequestProperty("User-Agent", userAgent);
+            conn.setRequestProperty("x-opencode-session", session);
+            conn.setDoOutput(true);
+
+            try (OutputStream os = conn.getOutputStream()) {
+                byte[] input = payload.toString().getBytes(StandardCharsets.UTF_8);
+                os.write(input, 0, input.length);
+                os.flush();
+            }
+
+            int responseCode = conn.getResponseCode();
+            String response = readBody(conn, responseCode);
+            log.debug("dialogue provider returned HTTP {} ({} body chars)", responseCode, response.length());
+
+            if (responseCode < 200 || responseCode >= 300) {
+                throw new DialogueServiceException("dialogue provider " + chatUrl
+                        + " returned HTTP " + responseCode + ": " + redact(response));
+            }
+
+            String content = parseContent(response);
+            if (content == null || content.isBlank()) {
+                throw new DialogueServiceException(
+                        "dialogue provider response had no choices[0].message.content");
+            }
+
+            return new ArrayList<>(Arrays.asList(content.split("/")));
+        } catch (DialogueServiceException e) {
+            throw e;
+        } catch (SocketTimeoutException e) {
+            throw new DialogueServiceException(
+                    "dialogue provider call to " + chatUrl + " timed out: " + redact(e.getMessage()), e);
+        } catch (IOException e) {
+            throw new DialogueServiceException(
+                    "dialogue provider call to " + chatUrl + " failed: " + redact(e.getMessage()), e);
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+    }
+
+    private String readBody(HttpURLConnection conn, int responseCode) throws IOException {
+        InputStream stream = responseCode >= 200 && responseCode < 300
+                ? conn.getInputStream()
+                : conn.getErrorStream();
+        if (stream == null) {
+            return "";
+        }
+        StringBuilder response = new StringBuilder();
+        try (BufferedReader br = new BufferedReader(
+                new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+            String responseLine;
+            while ((responseLine = br.readLine()) != null) {
+                response.append(responseLine);
+            }
+        }
+        return response.toString();
+    }
+
+    private String parseContent(String response) {
+        JsonNode root;
+        try {
+            root = MAPPER.readTree(response);
+        } catch (IOException e) {
+            throw new DialogueServiceException(
+                    "dialogue provider response was not valid JSON: " + redact(e.getMessage()), e);
+        }
+        JsonNode choices = root.path("choices");
+        if (choices.isArray() && choices.size() > 0) {
+            JsonNode contentNode = choices.get(0).path("message").path("content");
+            if (contentNode.isTextual()) {
+                return contentNode.asText();
+            }
+        }
+        throw new DialogueServiceException("dialogue provider response had no choices[0].message.content");
+    }
+
+    /**
+     * Masks anything that looks like the API key before it reaches an exception
+     * message: the configured value itself and any {@code oc_sk_...} token.
+     */
+    private String redact(String text) {
+        if (text == null) {
+            return "";
+        }
+        String redacted = text;
+        if (apiKey != null && !apiKey.isBlank()) {
+            redacted = redacted.replace(apiKey, "[REDACTED]");
+        }
+        return redacted.replaceAll("oc_sk_[A-Za-z0-9_\\-]+", "oc_sk_[REDACTED]");
+    }
 }

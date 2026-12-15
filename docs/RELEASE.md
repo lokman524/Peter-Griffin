@@ -17,7 +17,9 @@ records the commit in `.deploy/state.json`.
 
 - `npm run check` is green (or the skipped steps are named and accepted) and the
   CI run for the pushed commit is green (`check` + `docker` jobs).
-- `.env` exists at the repo root with `OPENROUTER_TOKEN`.
+- `.env` exists at the repo root with a non-empty `OPENCODE_API_KEY` — the personal
+  `oc_sk_...` key from the OpenCode Console (Account → Personal API keys). Without it
+  the stack still starts, but a reel fails at the dialogue stage.
 - Docker Desktop is running.
 - The git working tree is clean; the commit you deploy is the commit you tested.
 
@@ -34,7 +36,10 @@ records the commit in `.deploy/state.json`.
 - `GET http://localhost:8000/` returns `{"status": "healthy"}` (`503`/`degraded` means XTTS or Whisper is not loaded)
 - `docker compose ps` shows `web`, `backend` and `tts-api` `running` (not restarting)
 - `POST http://localhost:8080/api/v1/reel/generate_reel` with a short prompt
-  returns a reel with non-empty `dialogues` and a `videoData.sequence`
+  returns a reel with non-empty `dialogues` and a `videoData.sequence`. This step
+  needs a live `OPENCODE_API_KEY` (`oc_sk_...`); a `502`
+  `{"stage":"dialogue"}` naming `OPENCODE_API_KEY` means the variable is missing,
+  `401` means it is wrong, and `403` means `OPENCODE_MODEL` is not Go/paid-covered.
 - `docker compose logs --tail=50 backend` has no `Connection refused` to `tts-api`
 - Open `http://localhost:3000`, submit text, confirm the reel renders and plays
 

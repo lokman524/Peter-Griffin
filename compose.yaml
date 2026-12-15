@@ -22,7 +22,10 @@ services:
       - GITHUB_TOKEN=${GITHUB_TOKEN}
       - VOICE_URL=http://tts-api:8000
       - VOICE_STORAGE=/app/voice_storage
-      - OPENROUTER_TOKEN=${OPENROUTER_TOKEN}
+      - OPENCODE_API_KEY=${OPENCODE_API_KEY:-}
+      - OPENCODE_CHAT_URL=${OPENCODE_CHAT_URL:-https://opencode.ai/inference/go/openai/v1/chat/completions}
+      - OPENCODE_MODEL=${OPENCODE_MODEL:-deepseek-v4.1-flash}
+      - OPENCODE_USER_AGENT=${OPENCODE_USER_AGENT:-peter-griffin/1.0}
     volumes:
       - ./voice_storage:/app/voice_storage
     depends_on:

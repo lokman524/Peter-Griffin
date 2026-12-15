@@ -3,7 +3,8 @@
 ## What this is
 
 A text-to-video generator. The user pastes text or uploads a PDF; the Spring Boot
-API asks an LLM (OpenRouter) to split it into Peter Griffin dialogue lines, sends
+API asks an LLM (OpenCode Go, OpenAI-compatible) to split it into Peter Griffin
+dialogue lines, sends
 each line to a Coqui XTTS v2 FastAPI service that returns WAV audio **and** word
 timings (Whisper, in that same service), and returns a reel (audio + word
 sequence) that the React frontend renders with synced subtitles.
@@ -21,9 +22,12 @@ sequence) that the React frontend renders with synced subtitles.
 
 1. **Generate a reel** — `POST /api/v1/reel/generate_reel` with `{ promptContent }`
    1. `reel/ReelController.generateReel` → `reel/ReelService.createReel`
-   2. `dialogue/DialogueService.GenerateDialogues` posts to OpenRouter
-      (`deepseek/deepseek-chat-v3.1:free`) and returns lines. A line containing `*`
-      is treated as a pause.
+   2. `dialogue/DialogueService.GenerateDialogues` posts to OpenCode Go —
+      `POST https://opencode.ai/inference/go/openai/v1/chat/completions`, model
+      `deepseek-v4.1-flash`, `Authorization: Bearer $OPENCODE_API_KEY`, a fresh
+      `x-opencode-session: ses_<uuid>` per call — with a `system` message from
+      `promptSettings` and a `user` message from `promptContent`, and returns
+      lines. A line containing `*` is treated as a pause.
    3. `voice/VoiceService.synthesize` makes one `POST {VOICE_URL}/synthesize`
       per line and gets back `{audio_base64, media_type, duration, words}`. It
       decodes the WAV to `VOICE_STORAGE/{uuid}.wav` and maps `words` into the
@@ -91,7 +95,10 @@ No database. In-memory/on-disk only:
 
 | Variable | Purpose | Required |
 |---|---|---|
-| `OPENROUTER_TOKEN` | LLM dialogue generation | yes |
+| `OPENCODE_API_KEY` | LLM dialogue generation: OpenCode personal key (`oc_sk_...`) sent as `Authorization: Bearer` | yes (checked at request time) |
+| `OPENCODE_CHAT_URL` | chat endpoint; default `https://opencode.ai/inference/go/openai/v1/chat/completions` | no |
+| `OPENCODE_MODEL` | chat model; default `deepseek-v4.1-flash` (must be Go/paid-covered) | no |
+| `OPENCODE_USER_AGENT` | `User-Agent` sent to the chat provider; default `peter-griffin/1.0` | no |
 | `GITHUB_TOKEN` | passed to the backend; legacy GitHub Models path is unused | compose sets it |
 | `VOICE_URL` | TTS base URL (`http://tts-api:8000` in compose) | yes |
 | `VOICE_STORAGE` | directory the backend writes/reads generated WAV files in | yes |
@@ -132,8 +139,18 @@ No database. In-memory/on-disk only:
 - **The first `tts-api` image build downloads weights**: XTTS (~1.8 GB) plus
   Whisper (~145 MB). It is slow and warn-only (`|| echo`), so a flaky download
   does not brick the build — the failure then shows up at startup instead.
-- **`DialogueService` prints the OpenRouter token** (`"Using API Token: " + key`)
-  and builds the chat payload with a duplicated `role` key, so the system prompt
-  is overwritten by the user prompt. Both are known defects, not intended design.
+- **`DialogueService` no longer prints the token and no longer duplicates `role`.**
+  The old `"Using API Token: " + key` log line and the duplicated `role` key (which
+  overwrote the system prompt with the user prompt) are fixed: the payload is two
+  messages (`system` = `promptSettings`, then `user` = `promptContent`), nothing logs
+  the key or session, and exception text redacts both the exact key and the
+  `oc_sk_…` pattern.
+- **Free-tier chat models are refused (403) for external clients.** `OPENCODE_MODEL`
+  must name a Go/paid-covered model; the default `deepseek-v4.1-flash` is covered. A
+  non-2xx chat answer becomes `502 {"stage": "dialogue"}` carrying the status and a
+  redacted body, so a 403 means "change `OPENCODE_MODEL`", not "bad key" (401).
+- **The Go endpoint keeps `/go`.** `OPENCODE_CHAT_URL` defaults to
+  `https://opencode.ai/inference/go/openai/v1/chat/completions`; the pay-as-you-go
+  endpoint drops that segment, so a wrong base path fails as 404/403.
 - 20 generated `.mp3` files are still committed from the pre-WAV era; `voice_storage/`
   should be untracked and never receive new media.
