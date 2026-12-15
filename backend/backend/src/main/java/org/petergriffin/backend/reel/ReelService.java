@@ -42,22 +42,15 @@ public class ReelService {
     private static final double MIN_FILLER_PAUSE_SECONDS = 0.01;
 
     /**
-     * Labels recognised as a speaker prefix. PETER, STEWIE and LOIS are the
-     * prompt contract; the other Family Guy names are tolerated by uppercasing.
+     * Labels recognised as a speaker prefix. The prompt contract is strictly
+     * PETER and STEWIE; every other label is unknown and falls back to PETER.
      */
-    private static final Set<String> KNOWN_SPEAKERS = Set.of(
-            "PETER", "STEWIE", "LOIS", "BRIAN", "CHRIS", "MEG", "QUAGMIRE", "CLEVELAND");
+    private static final Set<String> KNOWN_SPEAKERS = Set.of("PETER", "STEWIE");
 
     /** Full-name speaker labels mapped to their canonical name (matched uppercased). */
     private static final Map<String, String> SPEAKER_ALIASES = Map.of(
             "PETER GRIFFIN", "PETER",
-            "STEWIE GRIFFIN", "STEWIE",
-            "LOIS GRIFFIN", "LOIS",
-            "BRIAN GRIFFIN", "BRIAN",
-            "CHRIS GRIFFIN", "CHRIS",
-            "MEG GRIFFIN", "MEG",
-            "CLEVELAND BROWN", "CLEVELAND",
-            "GLENN QUAGMIRE", "QUAGMIRE");
+            "STEWIE GRIFFIN", "STEWIE");
 
     private final DialogueService dialogueService;
     private final VoiceService voiceService;
@@ -101,15 +94,17 @@ public class ReelService {
             //contract and fail the whole reel. A "*" line only contributes a pause.
             List<SegmentSlot> slots = buildSlots(dialogueResult);
             List<String> speechLines = new ArrayList<>();
+            List<String> speakers = new ArrayList<>();
             for (SegmentSlot slot : slots) {
                 if (!slot.isPause()) {
                     speechLines.add(slot.text());
+                    speakers.add(slot.speaker());
                 }
             }
 
             List<VoiceClip> clips = speechLines.isEmpty()
                     ? List.of()
-                    : voiceService.synthesizeBatch(speechLines);
+                    : voiceService.synthesizeBatch(speechLines, speakers);
 
             //Resolve and register every returned artifact up front, so the
             //finally block deletes all of them on any later failure.
@@ -201,9 +196,11 @@ public class ReelService {
 
             List<SegmentSlot> slots = buildSlots(dialogueResult);
             List<String> speechLines = new ArrayList<>();
+            List<String> speakers = new ArrayList<>();
             for (SegmentSlot slot : slots) {
                 if (!slot.isPause()) {
                     speechLines.add(slot.text());
+                    speakers.add(slot.speaker());
                 }
             }
 
@@ -215,7 +212,7 @@ public class ReelService {
                 cursor[0]++;
             }
             if (!speechLines.isEmpty()) {
-                voiceService.synthesizeBatchStream(speechLines, (index, clip) -> {
+                voiceService.synthesizeBatchStream(speechLines, speakers, (index, clip) -> {
                     if (index != speechEmitted[0]) {
                         throw new VoiceServiceException("voice stream returned index " + index
                                 + " when " + speechEmitted[0] + " was expected");

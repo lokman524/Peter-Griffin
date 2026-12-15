@@ -94,7 +94,7 @@ function pdfErrorMessage(err) {
 
 const EXAMPLES = [
   "Peter and Stewie argue about which breakfast cereal deserves the top shelf.",
-  "Lois explains this week's strangest news story to Peter at the kitchen table.",
+  "Stewie tries to explain his latest invention to Peter at the kitchen table.",
   "Peter and Stewie quiz each other on Quahog trivia.",
 ];
 
@@ -205,8 +205,8 @@ function InputForm({ onSubmit }) {
           <span className="composer-title-mark">Write a Family Guy scene</span>
         </h2>
         <p className="composer-sub">
-          Paste notes, pick a scene starter, or drop a PDF. We turn it into Peter, Stewie
-          and Lois lines and voice every one.
+          Paste notes, pick a scene starter, or drop a PDF. We turn it into Peter and
+          Stewie lines and voice every one.
         </p>
       </header>
 

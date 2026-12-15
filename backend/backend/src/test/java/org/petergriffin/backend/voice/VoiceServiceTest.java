@@ -29,6 +29,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -36,6 +37,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -130,6 +132,43 @@ class VoiceServiceTest {
         assertEquals(
                 List.of("First line.", "Second line."),
                 ((Map<?, ?>) requestBody.getValue()).get("lines"));
+        assertFalse(((Map<?, ?>) requestBody.getValue()).containsKey("speakers"),
+                "the default batch overload must omit speakers so TTS voices Peter");
+    }
+
+    @Test
+    void synthesizeBatchSendsAlignedSpeakersInRequestBody(@TempDir Path storage) throws Exception {
+        byte[] audio = riffBytes();
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("results", List.of(ttsResponse(audio), ttsResponse(audio)));
+        RestTemplate restTemplate = mock(RestTemplate.class);
+        when(restTemplate.postForObject(eq(SYNTHESIZE_BATCH_URL), any(), eq(Map.class)))
+                .thenReturn(body);
+        VoiceService voiceService = new VoiceService(restTemplate, VOICE_URL, storage.toString());
+
+        voiceService.synthesizeBatch(List.of("Hey Stewie", "What the deuce?"), List.of("PETER", "STEWIE"));
+
+        ArgumentCaptor<Object> requestBody = ArgumentCaptor.forClass(Object.class);
+        verify(restTemplate).postForObject(eq(SYNTHESIZE_BATCH_URL), requestBody.capture(), eq(Map.class));
+        Map<?, ?> request = (Map<?, ?>) requestBody.getValue();
+        assertEquals(List.of("Hey Stewie", "What the deuce?"), request.get("lines"));
+        assertEquals(List.of("PETER", "STEWIE"), request.get("speakers"),
+                "speakers must travel in the batch body aligned with lines");
+    }
+
+    @Test
+    void batchRejectsMismatchedSpeakerCountBeforeAnyRequest(@TempDir Path storage) throws Exception {
+        RestTemplate restTemplate = mock(RestTemplate.class);
+        VoiceService voiceService = new VoiceService(restTemplate, VOICE_URL, storage.toString());
+
+        VoiceServiceException thrown = assertThrows(
+                VoiceServiceException.class,
+                () -> voiceService.synthesizeBatch(
+                        List.of("First line.", "Second line."), List.of("PETER")));
+
+        assertEquals("voice", thrown.stage());
+        assertTrue(thrown.getMessage().contains("1 speakers for 2 lines"), "message was: " + thrown.getMessage());
+        verifyNoInteractions(restTemplate);
     }
 
     @Test
@@ -210,11 +249,12 @@ class VoiceServiceTest {
             List<Integer> indices = new ArrayList<>();
             List<VoiceClip> clips = new ArrayList<>();
 
-            voiceService.synthesizeBatchStream(List.of("First line.", "Second line."), (index, clip) -> {
-                indices.add(index);
-                clips.add(clip);
-                firstConsumed.countDown();
-            });
+            voiceService.synthesizeBatchStream(
+                    List.of("First line.", "Second line."), List.of("PETER", "STEWIE"), (index, clip) -> {
+                        indices.add(index);
+                        clips.add(clip);
+                        firstConsumed.countDown();
+                    });
 
             assertTrue(overlapped.get(), "the first NDJSON line must reach the consumer before the stream ends");
             assertEquals(List.of(0, 1), indices);
@@ -229,6 +269,8 @@ class VoiceServiceTest {
 
             Map<?, ?> request = MAPPER.readValue(capturedBody.get(), Map.class);
             assertEquals(List.of("First line.", "Second line."), request.get("lines"));
+            assertEquals(List.of("PETER", "STEWIE"), request.get("speakers"),
+                    "speakers must travel in the stream body aligned with lines");
             assertEquals("en", request.get("language"));
         } finally {
             server.stop(0);

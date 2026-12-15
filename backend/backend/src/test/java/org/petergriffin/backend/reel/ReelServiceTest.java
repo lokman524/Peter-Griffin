@@ -130,17 +130,22 @@ class ReelServiceTest {
         synthesizeBatchInto(Map.of(
                 "Hey Stewie", "a.wav",
                 "What the deuce?", "b.wav",
-                "Peter!", "c.wav",
+                "LOIS: Peter!", "c.wav",
                 "No prefix line?", "d.wav"));
 
         Reel reel = reelService.createReel(new Prompt("Explain photosynthesis."));
 
         org.mockito.ArgumentCaptor<List<String>> ttsLines = org.mockito.ArgumentCaptor.forClass(List.class);
-        org.mockito.Mockito.verify(voiceService).synthesizeBatch(ttsLines.capture());
+        org.mockito.ArgumentCaptor<List<String>> ttsSpeakers = org.mockito.ArgumentCaptor.forClass(List.class);
+        org.mockito.Mockito.verify(voiceService).synthesizeBatch(ttsLines.capture(), ttsSpeakers.capture());
         assertEquals(
-                List.of("Hey Stewie", "What the deuce?", "Peter!", "No prefix line?"),
+                List.of("Hey Stewie", "What the deuce?", "LOIS: Peter!", "No prefix line?"),
                 ttsLines.getValue(),
-                "task: speaker labels must be stripped before reaching TTS");
+                "known speaker labels are stripped before reaching TTS; unknown labels keep the text intact");
+        assertEquals(
+                List.of("PETER", "STEWIE", "PETER", "PETER"),
+                ttsSpeakers.getValue(),
+                "speakers must be aligned 1:1 with lines; unknown or missing labels fall back to PETER");
 
         List<SequenceElement> elements = reel.getVideoData().getSequence().getSequenceElements();
         assertEquals(6, elements.size(), "four speaker lines, the inline pause, and the trailing floor pause");
@@ -154,8 +159,9 @@ class ReelServiceTest {
         assertEquals("What the deuce?", stewie.getTranscription());
 
         Voice lois = (Voice) elements.get(2).getContent();
-        assertEquals("LOIS", lois.getSpeaker());
-        assertEquals("Peter!", lois.getTranscription());
+        assertEquals("PETER", lois.getSpeaker(), "an unsupported label such as LOIS falls back to PETER");
+        assertEquals("LOIS: Peter!", lois.getTranscription(),
+                "an unsupported label must leave the line text intact");
 
         Voice unnamed = (Voice) elements.get(3).getContent();
         assertEquals("PETER", unnamed.getSpeaker(), "a line with no prefix defaults to PETER");
@@ -179,25 +185,33 @@ class ReelServiceTest {
         synthesizeBatchInto(Map.of(
                 "Hey Stewie", "a.wav",
                 "What the deuce?", "b.wav",
-                "Peter!", "c.wav",
+                "Lois Griffin: Peter!", "c.wav",
                 "Unknown Narrator: Once upon a time", "d.wav"));
 
         Reel reel = reelService.createReel(new Prompt("Explain photosynthesis."));
 
         org.mockito.ArgumentCaptor<List<String>> ttsLines = org.mockito.ArgumentCaptor.forClass(List.class);
-        org.mockito.Mockito.verify(voiceService).synthesizeBatch(ttsLines.capture());
+        org.mockito.ArgumentCaptor<List<String>> ttsSpeakers = org.mockito.ArgumentCaptor.forClass(List.class);
+        org.mockito.Mockito.verify(voiceService).synthesizeBatch(ttsLines.capture(), ttsSpeakers.capture());
         assertEquals(
-                List.of("Hey Stewie", "What the deuce?", "Peter!", "Unknown Narrator: Once upon a time"),
+                List.of("Hey Stewie", "What the deuce?", "Lois Griffin: Peter!",
+                        "Unknown Narrator: Once upon a time"),
                 ttsLines.getValue(),
-                "full-name speaker aliases must be stripped before reaching TTS");
+                "full-name speaker aliases must be stripped before reaching TTS; unsupported ones stay intact");
+        assertEquals(
+                List.of("PETER", "STEWIE", "PETER", "PETER"),
+                ttsSpeakers.getValue(),
+                "removed character aliases and unknown labels fall back to PETER");
 
         List<SequenceElement> elements = reel.getVideoData().getSequence().getSequenceElements();
         assertEquals("PETER", ((Voice) elements.get(0).getContent()).getSpeaker());
         assertEquals("Hey Stewie", ((Voice) elements.get(0).getContent()).getTranscription());
         assertEquals("STEWIE", ((Voice) elements.get(1).getContent()).getSpeaker());
         assertEquals("What the deuce?", ((Voice) elements.get(1).getContent()).getTranscription());
-        assertEquals("LOIS", ((Voice) elements.get(2).getContent()).getSpeaker());
-        assertEquals("Peter!", ((Voice) elements.get(2).getContent()).getTranscription());
+        assertEquals("PETER", ((Voice) elements.get(2).getContent()).getSpeaker(),
+                "Lois is no longer a recognised speaker");
+        assertEquals("Lois Griffin: Peter!", ((Voice) elements.get(2).getContent()).getTranscription(),
+                "an unsupported full-name alias must leave the line text intact");
         Voice unknown = (Voice) elements.get(3).getContent();
         assertEquals("PETER", unknown.getSpeaker(), "an unknown label defaults to PETER");
         assertEquals("Unknown Narrator: Once upon a time", unknown.getTranscription(),
@@ -213,7 +227,7 @@ class ReelServiceTest {
             // 59.986s + 0.01s would be 59.996s under nearest rounding; ceiling
             // rounding must pad past the 60s floor instead.
             return List.of(new VoiceClip("a.wav", wordSeqence(), 59.986f));
-        }).when(voiceService).synthesizeBatch(anyList());
+        }).when(voiceService).synthesizeBatch(anyList(), anyList());
 
         Reel reel = reelService.createReel(new Prompt("Explain photosynthesis."));
 
@@ -236,7 +250,7 @@ class ReelServiceTest {
 
         doThrow(new VoiceServiceException(
                 "voice TTS request to http://voice.test/synthesize failed: Read timed out"))
-                .when(voiceService).synthesizeBatch(anyList());
+                .when(voiceService).synthesizeBatch(anyList(), anyList());
 
         VoiceServiceException thrown = assertThrows(
                 VoiceServiceException.class,
@@ -254,7 +268,7 @@ class ReelServiceTest {
             return List.of(
                     new VoiceClip("a.wav", wordSeqence()),
                     new VoiceClip("missing.wav", wordSeqence()));
-        }).when(voiceService).synthesizeBatch(anyList());
+        }).when(voiceService).synthesizeBatch(anyList(), anyList());
 
         VoiceServiceException thrown = assertThrows(
                 VoiceServiceException.class,
@@ -270,7 +284,7 @@ class ReelServiceTest {
     void missingArtifactFailsLoudly() throws Exception {
         when(dialogueService.GenerateDialogues(any())).thenReturn(List.of("Line one"));
         doReturn(List.of(new VoiceClip("never-written.wav", wordSeqence())))
-                .when(voiceService).synthesizeBatch(anyList());
+                .when(voiceService).synthesizeBatch(anyList(), anyList());
 
         VoiceServiceException thrown = assertThrows(
                 VoiceServiceException.class,
@@ -284,14 +298,14 @@ class ReelServiceTest {
     void streamEmitsDialoguesSegmentsAndDoneInSequenceOrder() throws Exception {
         doAnswer(invocation -> {
             List<String> lines = invocation.getArgument(0);
-            VoiceService.ClipConsumer consumer = invocation.getArgument(1);
+            VoiceService.ClipConsumer consumer = invocation.getArgument(2);
             assertEquals(List.of("Line one?", "Line two"), lines, "blank and pause lines must not reach TTS");
             Files.write(storage.resolve("a.wav"), RIFF_HEADER);
             consumer.accept(0, new VoiceClip("a.wav", wordSeqence()));
             Files.write(storage.resolve("b.wav"), RIFF_HEADER);
             consumer.accept(1, new VoiceClip("b.wav", wordSeqence()));
             return null;
-        }).when(voiceService).synthesizeBatchStream(anyList(), any());
+        }).when(voiceService).synthesizeBatchStream(anyList(), anyList(), any());
 
         List<String> dialogues = List.of("Line one?", "*TIME*", "", "Line two");
         ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -332,11 +346,16 @@ class ReelServiceTest {
     void streamEmitsSpeakerMetadataAndStripsPrefixesBeforeTts() throws Exception {
         doAnswer(invocation -> {
             List<String> lines = invocation.getArgument(0);
-            VoiceService.ClipConsumer consumer = invocation.getArgument(1);
+            VoiceService.ClipConsumer consumer = invocation.getArgument(2);
             assertEquals(
-                    List.of("Hey Stewie?", "Hi Peter", "What the deuce?"),
+                    List.of("Hey Stewie?", "lois: Hi Peter", "What the deuce?"),
                     lines,
-                    "speaker prefixes must be stripped before TTS, blanks skipped");
+                    "known speaker prefixes must be stripped before TTS, blanks skipped");
+            List<String> speakers = invocation.getArgument(1);
+            assertEquals(
+                    List.of("PETER", "PETER", "STEWIE"),
+                    speakers,
+                    "speakers must be aligned with the streamed lines; Lois is unknown and defaults to PETER");
             Files.write(storage.resolve("a.wav"), RIFF_HEADER);
             consumer.accept(0, new VoiceClip("a.wav", wordSeqence()));
             Files.write(storage.resolve("b.wav"), RIFF_HEADER);
@@ -344,7 +363,7 @@ class ReelServiceTest {
             Files.write(storage.resolve("c.wav"), RIFF_HEADER);
             consumer.accept(2, new VoiceClip("c.wav", wordSeqence()));
             return null;
-        }).when(voiceService).synthesizeBatchStream(anyList(), any());
+        }).when(voiceService).synthesizeBatchStream(anyList(), anyList(), any());
 
         List<String> dialogues = List.of(
                 "PETER: Hey Stewie?",
@@ -370,8 +389,10 @@ class ReelServiceTest {
 
         JsonNode lois = events.get(3).path("element").path("content");
         assertEquals(2, events.get(3).path("index").asInt(), "the blank line must not shift indices");
-        assertEquals("LOIS", lois.path("speaker").asText());
-        assertEquals("Hi Peter", lois.path("transcription").asText());
+        assertEquals("PETER", lois.path("speaker").asText(),
+                "the unsupported Lois label falls back to PETER");
+        assertEquals("lois: Hi Peter", lois.path("transcription").asText(),
+                "the unsupported label stays in the spoken text");
 
         JsonNode stewie = events.get(4).path("element").path("content");
         assertEquals(3, events.get(4).path("index").asInt());
@@ -390,13 +411,13 @@ class ReelServiceTest {
     @Test
     void streamKeepsOnlyQuestionPausesAndDropsLeadingPause() throws Exception {
         doAnswer(invocation -> {
-            VoiceService.ClipConsumer consumer = invocation.getArgument(1);
+            VoiceService.ClipConsumer consumer = invocation.getArgument(2);
             Files.write(storage.resolve("a.wav"), RIFF_HEADER);
             consumer.accept(0, new VoiceClip("a.wav", wordSeqence()));
             Files.write(storage.resolve("b.wav"), RIFF_HEADER);
             consumer.accept(1, new VoiceClip("b.wav", wordSeqence()));
             return null;
-        }).when(voiceService).synthesizeBatchStream(anyList(), any());
+        }).when(voiceService).synthesizeBatchStream(anyList(), anyList(), any());
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         reelService.streamReel(List.of("*TIME*", "Line one?", "*TIME*", "Line two"), out);
@@ -429,7 +450,7 @@ class ReelServiceTest {
                 "*TIME TO THINK*",
                 "STEWIE: I think it is great.",
                 "*TIME TO THINK*",
-                "LOIS: Me too",
+                "STEWIE: Me too",
                 "*TIME*"));
         synthesizeBatchInto(Map.of(
                 "What do you think?", "a.wav",
@@ -459,7 +480,7 @@ class ReelServiceTest {
                 "*TIME*",
                 "",
                 "*TIME*",
-                "LOIS: Nope"));
+                "STEWIE: Nope"));
         synthesizeBatchInto(Map.of("Can you guess?", "a.wav", "Nope", "b.wav"));
 
         Reel reel = reelService.createReel(new Prompt("Explain photosynthesis."));
@@ -482,7 +503,7 @@ class ReelServiceTest {
                 "STEWIE: What do you think?",
                 "*TIME*",
                 "*TIME*",
-                "LOIS: I agree.");
+                "STEWIE: I agree.");
         synthesizeBatchInto(Map.of(
                 "Hello there!", "a.wav",
                 "What do you think?", "b.wav",
@@ -494,14 +515,14 @@ class ReelServiceTest {
         assertEquals(5, elements.size(), "three voices, one question pause, trailing floor pause");
 
         doAnswer(invocation -> {
-            VoiceService.ClipConsumer consumer = invocation.getArgument(1);
+            VoiceService.ClipConsumer consumer = invocation.getArgument(2);
             String[] files = {"a.wav", "b.wav", "c.wav"};
             for (int i = 0; i < files.length; i++) {
                 Files.write(storage.resolve(files[i]), RIFF_HEADER);
                 consumer.accept(i, new VoiceClip(files[i], wordSeqence()));
             }
             return null;
-        }).when(voiceService).synthesizeBatchStream(anyList(), any());
+        }).when(voiceService).synthesizeBatchStream(anyList(), anyList(), any());
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         reelService.streamReel(dialogues, out);
@@ -528,13 +549,13 @@ class ReelServiceTest {
     @Test
     void streamEmitsVoiceErrorEventAndDeletesArtifacts() throws Exception {
         doAnswer(invocation -> {
-            VoiceService.ClipConsumer consumer = invocation.getArgument(1);
+            VoiceService.ClipConsumer consumer = invocation.getArgument(2);
             Files.write(storage.resolve("a.wav"), RIFF_HEADER);
             consumer.accept(0, new VoiceClip("a.wav", wordSeqence()));
             throw new VoiceServiceException(
                     "voice TTS stream from http://voice.test/synthesize_batch_stream failed at index 1: "
                             + "synthesis failed: boom");
-        }).when(voiceService).synthesizeBatchStream(anyList(), any());
+        }).when(voiceService).synthesizeBatchStream(anyList(), anyList(), any());
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         reelService.streamReel(List.of("Line one", "Line two"), out);
@@ -551,11 +572,11 @@ class ReelServiceTest {
     @Test
     void streamCleansUpArtifactsWhenClientDisconnects() throws Exception {
         doAnswer(invocation -> {
-            VoiceService.ClipConsumer consumer = invocation.getArgument(1);
+            VoiceService.ClipConsumer consumer = invocation.getArgument(2);
             Files.write(storage.resolve("a.wav"), RIFF_HEADER);
             consumer.accept(0, new VoiceClip("a.wav", wordSeqence()));
             return null;
-        }).when(voiceService).synthesizeBatchStream(anyList(), any());
+        }).when(voiceService).synthesizeBatchStream(anyList(), anyList(), any());
 
         OutputStream disconnectAfterDialogues = new OutputStream() {
             private boolean wrote;
@@ -587,7 +608,7 @@ class ReelServiceTest {
         doAnswer(invocation -> {
             Files.write(storage.resolve("a.wav"), RIFF_HEADER);
             return List.of(new VoiceClip("a.wav", wordSeqence(), 12.5f));
-        }).when(voiceService).synthesizeBatch(anyList());
+        }).when(voiceService).synthesizeBatch(anyList(), anyList());
 
         Reel reel = reelService.createReel(new Prompt("Explain photosynthesis."));
 
@@ -612,7 +633,7 @@ class ReelServiceTest {
                 clips.add(new VoiceClip(filename, wordSeqence(), 30f));
             }
             return clips;
-        }).when(voiceService).synthesizeBatch(anyList());
+        }).when(voiceService).synthesizeBatch(anyList(), anyList());
 
         Reel reel = reelService.createReel(new Prompt("Explain photosynthesis."));
 
@@ -630,19 +651,19 @@ class ReelServiceTest {
 
         assertTrue(reel.getVideoData().getSequence().getSequenceElements().isEmpty(),
                 "an empty reel has no timeline to pad");
-        org.mockito.Mockito.verify(voiceService, org.mockito.Mockito.never()).synthesizeBatch(anyList());
+        org.mockito.Mockito.verify(voiceService, org.mockito.Mockito.never()).synthesizeBatch(anyList(), anyList());
     }
 
     @Test
     void streamFloorIsEmittedAsTrailingSegmentBeforeDoneWithContiguousIndices() throws Exception {
         doAnswer(invocation -> {
-            VoiceService.ClipConsumer consumer = invocation.getArgument(1);
+            VoiceService.ClipConsumer consumer = invocation.getArgument(2);
             Files.write(storage.resolve("a.wav"), RIFF_HEADER);
             consumer.accept(0, new VoiceClip("a.wav", wordSeqence(), 31.25f));
             Files.write(storage.resolve("b.wav"), RIFF_HEADER);
             consumer.accept(1, new VoiceClip("b.wav", wordSeqence(), 20f));
             return null;
-        }).when(voiceService).synthesizeBatchStream(anyList(), any());
+        }).when(voiceService).synthesizeBatchStream(anyList(), anyList(), any());
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         reelService.streamReel(List.of("Line one", "Line two"), out);
@@ -662,11 +683,11 @@ class ReelServiceTest {
     @Test
     void streamReelMeetingSixtySecondsHasNoTrailingPause() throws Exception {
         doAnswer(invocation -> {
-            VoiceService.ClipConsumer consumer = invocation.getArgument(1);
+            VoiceService.ClipConsumer consumer = invocation.getArgument(2);
             Files.write(storage.resolve("a.wav"), RIFF_HEADER);
             consumer.accept(0, new VoiceClip("a.wav", wordSeqence(), 60f));
             return null;
-        }).when(voiceService).synthesizeBatchStream(anyList(), any());
+        }).when(voiceService).synthesizeBatchStream(anyList(), anyList(), any());
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         reelService.streamReel(List.of("Line one"), out);
@@ -702,7 +723,7 @@ class ReelServiceTest {
                 clips.add(new VoiceClip(filename, wordSeqence()));
             }
             return clips;
-        }).when(voiceService).synthesizeBatch(anyList());
+        }).when(voiceService).synthesizeBatch(anyList(), anyList());
     }
 
     private List<Path> storageFiles() throws IOException {

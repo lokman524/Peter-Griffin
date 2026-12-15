@@ -65,11 +65,10 @@ BACKGROUND_FILES = {
 }
 DEFAULT_BACKGROUND = "default"
 
-# Allowlisted speaker portraits (relative to the assets root).
+# Allowlisted speaker portraits (relative to the assets root): Peter + Stewie only.
 SPEAKER_FILES = {
     "PETER": "characters/peter.png",
     "STEWIE": "characters/stewie.png",
-    "LOIS": "characters/lois.png",
 }
 DEFAULT_SPEAKER = "PETER"
 

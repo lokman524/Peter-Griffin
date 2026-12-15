@@ -170,8 +170,8 @@ function App() {
                 Turn your notes into a Family Guy reel.
               </h1>
               <p className="hero-sub">
-                Paste an idea or drop a PDF and get a voiced Peter, Stewie and Lois scene
-                with live, word-by-word captions.
+                Paste an idea or drop a PDF and get a voiced Peter and Stewie scene with
+                live, word-by-word captions.
               </p>
               <div className="hero-actions">
                 <a className="btn hero-cta" href="#script-desk">
@@ -188,7 +188,7 @@ function App() {
               <img
                 className="hero-cast-img"
                 src={groupImage}
-                alt="The Griffin family: Meg, Lois, Peter, Chris, Stewie and Brian"
+                alt="The Griffin family"
                 width="1000"
                 height="1000"
               />
@@ -264,7 +264,7 @@ function App() {
                     </div>
                     <ul className="stage-hints">
                       <li>Write a scene or drop a PDF on the desk.</li>
-                      <li>We draft and voice Peter, Stewie and Lois.</li>
+                      <li>We draft and voice Peter and Stewie.</li>
                       <li>Press play and follow the live captions.</li>
                     </ul>
                   </div>
@@ -304,8 +304,8 @@ function App() {
                 <span className="rundown-cue">Cue 2</span>
                 <h3>The gang records it</h3>
                 <p>
-                  Your notes become a Peter, Stewie or Lois back-and-forth, each line voiced
-                  in turn with word-level caption timing.
+                  Your notes become a Peter and Stewie back-and-forth, each line voiced in
+                  turn with word-level caption timing.
                 </p>
               </li>
               <li className="rundown-slot">

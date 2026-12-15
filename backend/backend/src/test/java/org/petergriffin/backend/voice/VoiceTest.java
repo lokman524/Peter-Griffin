@@ -37,9 +37,10 @@ class VoiceTest {
         JsonNode stewieJson = MAPPER.readTree(MAPPER.writeValueAsBytes(stewie));
         assertEquals("STEWIE", stewieJson.path("speaker").asText());
 
-        Voice lois = new Voice(audio, "Peter!", wordSeqence(), "LOIS");
-        JsonNode loisJson = MAPPER.readTree(MAPPER.writeValueAsBytes(lois));
-        assertEquals("LOIS", loisJson.path("speaker").asText());
+        Voice trimmed = new Voice(audio, "Freakin' sweet", wordSeqence(), " peter ");
+        JsonNode trimmedJson = MAPPER.readTree(MAPPER.writeValueAsBytes(trimmed));
+        assertEquals("PETER", trimmedJson.path("speaker").asText(),
+                "speaker labels are trimmed and uppercased");
     }
 
     private static WordSeqence wordSeqence() {

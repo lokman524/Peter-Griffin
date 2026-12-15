@@ -3,11 +3,12 @@
 ## What this is
 
 A text-to-video generator. The user pastes text or uploads a PDF; the Spring Boot
-API asks an LLM (OpenCode Go, OpenAI-compatible) to split it into Peter Griffin
-dialogue lines, sends each line to a Coqui XTTS v2 FastAPI service that returns
-WAV audio **and** word timings (Whisper, in that same service), and returns a
-reel (audio + word sequence) that the React frontend renders with synced
-subtitles.
+API asks an LLM (OpenCode Go, OpenAI-compatible) to split it into a Peter +
+Stewie dialogue (strictly PETER/STEWIE lines), sends each line with its speaker
+to a Coqui XTTS v2 FastAPI service that voices PETER with `ref.wav` and STEWIE
+with `speaker_refs/stewie.wav` and returns WAV audio **and** word timings
+(Whisper, in that same service), and returns a reel (audio + word sequence) that
+the React frontend renders with synced subtitles.
 
 ## Entry points
 
@@ -32,7 +33,10 @@ subtitles.
       `(promptContent, promptSettings)`, returning a fresh copy of the line list;
       failures are not cached and a restart clears it.
    3. `voice/VoiceService.synthesizeBatch` posts all speech lines in one
-      `POST {VOICE_URL}/synthesize_batch` (`{lines, language: "en"}`) and gets
+      `POST {VOICE_URL}/synthesize_batch`
+      (`{lines, language: "en", speakers: ["PETER"|"STEWIE", ...]}`; the
+      `speakers` field is aligned 1:1 with the lines and omitted by the
+      legacy/default overload, which means all PETER) and gets
       `{results: [{audio_base64, media_type, duration, words}, ...]}` in input
       order. Every clip is validated (`audio/wav` + RIFF/WAVE), decoded to
       `VOICE_STORAGE/{uuid}.wav`, and its `words` mapped into the reel's
@@ -41,10 +45,13 @@ subtitles.
       uses `app.api.voice-read-timeout-ms` (default **300000 ms**) so a
       CPU-fallback batch of ~17 lines (~10 s/line) finishes as one request;
       `VOICE_READ_TIMEOUT_MS`/`VOICE_CONNECT_TIMEOUT_MS` override it.
-   4. `ReelService` resolves each returned filename under `VOICE_STORAGE` (a
-      missing artifact is a hard failure, never a skip), builds
-      `Voice(path, line, wordSeqence)`, and deletes every file the request
-      produced in a `finally` block.
+   4. `ReelService` parses only PETER/STEWIE speaker prefixes (`PETER`,
+      `STEWIE`, `PETER GRIFFIN`, `STEWIE GRIFFIN`, case-insensitive) and strips
+      them before TTS; an unknown speaker label is kept in the text and falls
+      back to PETER. `ReelService` resolves each returned filename
+      under `VOICE_STORAGE` (a missing artifact is a hard failure, never a
+      skip), builds `Voice(path, line, wordSeqence, speaker)`, and deletes every
+      file the request produced in a `finally` block.
    5. `Reel` (dialogues + `Video` sequence) is serialized back to the browser.
       Failures are stage-tagged: `502 {stage: "dialogue"|"voice"}`, `500 {stage: "reel"}`.
 2. **Stream a reel** — `POST /api/v1/reel/generate_reel/stream` with the same
@@ -65,13 +72,17 @@ subtitles.
      marked incomplete so it shows a neutral stopped state rather than the
      success endcard.
 3. **Direct TTS** — `POST http://localhost:8000/synthesize` with
-   `{text, language?}` returns
-   `{audio_base64, media_type: "audio/wav", duration, words}`; `POST
-   /synthesize_batch` with `{lines, language}` returns `{"results": [...]}` in
-   input order; `POST /synthesize_batch_stream` with the same body streams one
-   NDJSON event per line in input order as each is ready —
+   `{text, language?, speaker?}` returns
+   `{audio_base64, media_type: "audio/wav", duration, words}`;
+   `POST /synthesize_batch` with `{lines, language, speakers?}` returns
+   `{"results": [...]}` in input order; `POST /synthesize_batch_stream` with the
+   same body streams one NDJSON event per line in input order as each is ready —
    `{"index": n, "result": {...}}` or `{"index": n, "error": "..."}` ending the
-   stream. Cache hits skip both models; misses synthesize serially under
+   stream. Speaker support: `speaker` (single) / `speakers` (batch, aligned
+   with `lines`) accept `PETER` or `STEWIE` case-insensitively, default `PETER`;
+   an unsupported speaker or a `speakers` length that does not match `lines`
+   returns `400` before any model or stream work (`/` takes a `speaker` query
+   param and `/get_voice` takes `{text, speaker?}`). Cache hits skip both models; misses synthesize serially under
    `_tts_lock` while a dedicated Whisper worker aligns, and the streaming path
    starts line N+1's synthesis on a synth worker while line N aligns so line N
    yields immediately on alignment. `GET /` with no `text` returns
@@ -85,7 +96,14 @@ subtitles.
 4. **Frontend** — `InputForm.jsx` extracts PDF text in the browser (PDF.js
    vendored under `frontend/public/pdfjs/`, served same-origin), `App.jsx` calls
    `api/reel.js` and renders `ReelPlayer.jsx`, which plays
-   the sequence in order and highlights the spoken word.
+   the sequence in order at a fixed 1.5× with preserved (original) pitch and
+   highlights the spoken word; the MP4 export mirrors that (1.5×, pitch
+   preserved). Reels are Peter +
+   Stewie only: `ReelPlayer.jsx` maps only `PETER` (`characters/peter.png`) and
+   `STEWIE` (`characters/stewie.png`) to portraits/handles and normalizes any
+   unknown or missing speaker to `PETER`; the server-side MP4 renderer uses the
+   same two-portrait allowlist (`voice_service/render.py` `SPEAKER_FILES`) with
+   the same `PETER` fallback.
 
 ## TTS service (`tts-api`): models and startup
 
@@ -121,20 +139,26 @@ subtitles.
 - **Persistent synthesis cache.** `SYNTH_CACHE_DIR` (default
   `/models/cache/synth`, compose sets the same, inside the `tts-models` volume)
   stores one `{sha256}.json` per voiced line with base64 WAV, duration and word
-  timings. The key covers cache version `v2`, exact text, language, XTTS model,
-  `WHISPER_MODEL`, SHA-256 of `ref.wav` and the XTTS voice settings, so changing
-  the alignment model, reference clip or settings cannot return stale
-  audio/words. Writes are atomic (`*.tmp` + replace); reads are best-effort
+  timings. The key covers cache version `v3`, exact text, language, speaker
+  (`PETER`/`STEWIE`), XTTS model, `WHISPER_MODEL`, SHA-256 of that speaker's
+  reference clip and the XTTS voice settings, so changing the alignment model,
+  a reference clip, the speaker or settings cannot return stale audio/words and
+  the same text voiced by PETER vs STEWIE produces distinct cache entries.
+  Writes are atomic (`*.tmp` + replace); reads are best-effort
   (missing/corrupt/unwritable entries warn and recompute). Stale `*.tmp` files
   older than an hour are swept at startup like the output scratch directory;
   existing `{key}.json` entries are **unbounded** (no entry cap) and are reclaimed
   by deleting the directory (`docker compose exec tts-api rm -rf
-  /models/cache/synth`).
+  /models/cache/synth`). Older `v2` entries are simply ignored (cache miss).
 - **Background bootstrap.** `TTS(...)` is built in a daemon thread from the
   startup handler, not at import time, so uvicorn listens immediately. `/health`
   reports `loading` → `healthy` (200) or `degraded` (503 with a `detail`), tracked
   independently for XTTS and Whisper. Log markers: `xtts: downloading…`,
-  `xtts: ready in <s>`, `whisper model loaded: <name> (<device>)`.
+  `xtts: speaker latents ready for PETER in <s>`,
+  `xtts: speaker latents ready for STEWIE in <s>`, `xtts: ready in <s>`,
+  `whisper model loaded: <name> (<device>)`. Latents are precomputed per
+  speaker (`_speaker_latents: dict`); if one speaker's latents fail, only that
+  speaker falls back to `tts_to_file(speaker_wav=<its reference>)`.
 - **Alignment is `faster-whisper==1.2.1`** on CPU by default (`WHISPER_DEVICE`
   defaults to `cpu`, `compute_type="int8"`; `WHISPER_DEVICE=cuda` uses
   CTranslate2 `float16`); `WHISPER_MODEL` is set to `base.en` in compose (code
@@ -145,9 +169,11 @@ subtitles.
   `The current model is English-only but the language parameter is set to 'de';
   using 'en' instead.` and `words` for non-English audio stay English text. The
   product path never sends a language.
-- **`ref.wav` is the trimmed speaker reference**: 24 s, 1.15 MB, mono 24 kHz
-  16-bit PCM (was 86 MB / 8:09 stereo 44.1 kHz), cut from the same speaker and
-  accepted by ear.
+- **Speaker references**: `PETER` → `voice_service/ref.wav`, `STEWIE` →
+  `voice_service/speaker_refs/stewie.wav`. Both are trimmed 24 s, ~1.15 MB, mono
+  24 kHz 16-bit PCM clips (Peter's `ref.wav` was 86 MB / 8:09 stereo 44.1 kHz
+  before trimming) and both files are copied into the `tts-api` image
+  (`Dockerfile` builds fail if either is missing).
 - **Measured timings** (2026-12-15, this host, `/health` → `device: cuda`,
   `whisper: base.en` on CPU): fresh 5-line `/synthesize_batch_stream` returned
   segment 0 at **2.8 s**, then +1.6 s / +1.9 s / +1.5 s / +1.5 s, total **9.2 s**;
@@ -172,7 +198,7 @@ subtitles.
 | Word timings (faster-whisper `base.en`) | `voice_service/aligner.py` |
 | Config / timeouts | `backend/backend/src/main/resources/application.properties`, `backend/backend/src/main/java/org/petergriffin/backend/config/config.java` |
 | Dev CORS | `backend/backend/src/main/java/org/petergriffin/backend/config/WebConfig.java` |
-| TTS model, `/synthesize*`, synth cache | `voice_service/main.py` (XTTS v2 via `coqui-tts==0.27.1`; `ref.wav` = trimmed 24 s, 1.15 MB speaker reference) |
+| TTS model, `/synthesize*`, synth cache | `voice_service/main.py` (XTTS v2 via `coqui-tts==0.27.1`; per-speaker refs `ref.wav` (PETER) and `speaker_refs/stewie.wav` (STEWIE), per-speaker latents) |
 | API client | `frontend/src/api/reel.js` |
 | UI components | `frontend/src/components/` (`InputForm`, `Loading`, `ReelPlayer`) |
 | Playback + word highlight | `frontend/src/components/ReelPlayer.jsx` |
@@ -183,10 +209,13 @@ subtitles.
 
 No database. In-memory/on-disk only:
 
-- `Prompt` — `promptContent` + `promptSettings` (LLM system message)
+- `Prompt` — `promptContent` + `promptSettings` (LLM system message); the
+  wrapper appended to `promptContent` requires a strictly Peter + Stewie
+  conversation with `PETER`/`STEWIE` labels, so editing it changes the dialogue
+  cache key naturally
 - `Reel` — `List<String> dialogues` + `Video`
 - `Video` → `Sequence` → `SequenceElement` — either a `Voice` (transcription,
-  `WordSeqence`, `audioData`) or a `Pause`
+  `WordSeqence`, `audioData`, `speaker` = `PETER`/`STEWIE`) or a `Pause`
 - `WordSeqence` (spelling kept on purpose) → `WordSequenceElement` — word +
   start/end seconds, clip-relative floats taken from Whisper
 - Generated audio: `voice_storage/{uuid}.wav`, deleted per request, so the
@@ -195,8 +224,8 @@ No database. In-memory/on-disk only:
   `(promptContent, promptSettings)`, immutable line snapshots, successful calls
   only; cleared on backend restart
 - Synth cache: `SYNTH_CACHE_DIR/{sha256}.json` in the `tts-models` volume, one
-  WAV + duration + words entry per content/settings key; best-effort atomic
-  writes, unbounded entry count
+  WAV + duration + words entry per (text, language, speaker, ref hash,
+  settings) key; best-effort atomic writes, unbounded entry count
 
 ## Commands
 

@@ -94,11 +94,14 @@ RUN --mount=from=builder,source=/wheels,target=/wheels \
     pip install --no-cache-dir --no-index --find-links=/wheels -r requirements.txt \
     && pip uninstall -y gruut-lang-de gruut-lang-es gruut-lang-fr
 
-# Application code and the reference clip (weights live in the volume).
+# Application code and the per-speaker reference clips (weights live in the volume).
 COPY main.py .
 COPY aligner.py .
 COPY render.py .
 COPY ref.wav .
+COPY speaker_refs ./speaker_refs
+# Fail the build if a speaker reference clip is missing from the image.
+RUN test -f ref.wav && test -f speaker_refs/stewie.wav
 # Bundled caption font (Apache-2.0 Luckiest Guy + licence) for the server-side
 # reel renderer; no runtime CDN fetch.
 COPY fonts ./fonts

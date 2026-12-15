@@ -127,24 +127,46 @@ public class VoiceService {
 
     /**
      * Sends a batch of dialogue lines to the TTS service and stores every
-     * returned WAV under VOICE_STORAGE, preserving input order.
+     * returned WAV under VOICE_STORAGE, preserving input order. Every line is
+     * voiced by the TTS service's default speaker (PETER).
      *
      * @return one clip per input line, in input order
      * @throws VoiceServiceException on any HTTP, decoding, count or file
      *         failure; every file this call wrote is deleted before it is thrown
      */
-    @SuppressWarnings("unchecked")
     public List<VoiceClip> synthesizeBatch(List<String> lines) {
+        return synthesizeBatch(lines, null);
+    }
+
+    /**
+     * Sends a batch of dialogue lines with one speaker per line (`PETER` /
+     * `STEWIE`) to the TTS service and stores every returned WAV under
+     * VOICE_STORAGE, preserving input order. A null speaker list omits the
+     * `speakers` field, so the TTS service voices every line as PETER.
+     *
+     * @return one clip per input line, in input order
+     * @throws VoiceServiceException on any HTTP, decoding, count, speaker or
+     *         file failure; every file this call wrote is deleted before it is thrown
+     */
+    @SuppressWarnings("unchecked")
+    public List<VoiceClip> synthesizeBatch(List<String> lines, List<String> speakers) {
         if (lines == null || lines.isEmpty()) {
             throw new VoiceServiceException("voice batch request must contain at least one line");
         }
+        validateSpeakers(lines, speakers);
         String url = voiceUrl + "/synthesize_batch";
         List<Path> written = new ArrayList<>();
         List<VoiceClip> clips = new ArrayList<>();
+        Map<String, Object> requestBody = new LinkedHashMap<>();
+        requestBody.put("lines", lines);
+        requestBody.put("language", "en");
+        if (speakers != null) {
+            requestBody.put("speakers", speakers);
+        }
 
         try {
             Map<String, Object> response = restTemplate.postForObject(
-                    url, Map.of("lines", lines, "language", "en"), Map.class);
+                    url, requestBody, Map.class);
             if (response == null) {
                 throw new VoiceServiceException("voice TTS response from " + url + " was empty");
             }
@@ -205,11 +227,27 @@ public class VoiceService {
      * @throws IOException if the consumer fails while writing to the caller
      *         (for example a client disconnect); files this call wrote are deleted
      */
-    @SuppressWarnings("unchecked")
     public void synthesizeBatchStream(List<String> lines, ClipConsumer consumer) throws IOException {
+        synthesizeBatchStream(lines, null, consumer);
+    }
+
+    /**
+     * Streams a batch with one speaker per line (`PETER` / `STEWIE`). A null
+     * speaker list omits the `speakers` field, so the TTS service voices every
+     * line as PETER.
+     *
+     * @throws VoiceServiceException on any TTS HTTP/protocol/validation/file
+     *         failure or a truncated stream; files this call wrote are deleted
+     * @throws IOException if the consumer fails while writing to the caller
+     *         (for example a client disconnect); files this call wrote are deleted
+     */
+    @SuppressWarnings("unchecked")
+    public void synthesizeBatchStream(List<String> lines, List<String> speakers, ClipConsumer consumer)
+            throws IOException {
         if (lines == null || lines.isEmpty()) {
             throw new VoiceServiceException("voice batch request must contain at least one line");
         }
+        validateSpeakers(lines, speakers);
         if (consumer == null) {
             throw new VoiceServiceException("voice stream consumer must not be null");
         }
@@ -217,6 +255,9 @@ public class VoiceService {
         Map<String, Object> requestBody = new LinkedHashMap<>();
         requestBody.put("lines", lines);
         requestBody.put("language", "en");
+        if (speakers != null) {
+            requestBody.put("speakers", speakers);
+        }
         byte[] payload;
         try {
             payload = MAPPER.writeValueAsBytes(requestBody);
@@ -340,6 +381,17 @@ public class VoiceService {
     private static final class ConsumerIOException extends IOException {
         ConsumerIOException(IOException cause) {
             super(cause);
+        }
+    }
+
+    /**
+     * A provided speaker list must align 1:1 with the lines; a mismatch is a
+     * voice-stage failure before any HTTP request is made.
+     */
+    private static void validateSpeakers(List<String> lines, List<String> speakers) {
+        if (speakers != null && speakers.size() != lines.size()) {
+            throw new VoiceServiceException("voice batch request carried " + speakers.size()
+                    + " speakers for " + lines.size() + " lines");
         }
     }
 

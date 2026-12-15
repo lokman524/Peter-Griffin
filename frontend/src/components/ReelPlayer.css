@@ -350,40 +350,6 @@
   color: var(--ink-950);
 }
 
-/* Compact 1.5× pitch toggle: two-line pill that fits beside the transport */
-.reel-pitch-toggle {
-  flex: none;
-  flex-direction: column;
-  gap: 0;
-  padding: 0 6px;
-  font-family: var(--font-mono);
-  line-height: 1.05;
-  white-space: nowrap;
-}
-
-.reel-pitch-rate {
-  font-size: 0.58rem;
-  font-weight: 700;
-  color: var(--mustard);
-}
-
-.reel-pitch-label {
-  font-size: 0.52rem;
-  font-weight: 700;
-  letter-spacing: var(--tracking-overline);
-  text-transform: uppercase;
-  color: var(--stage-muted);
-}
-
-.reel-pitch-toggle-on {
-  background: rgba(255, 200, 87, 0.16);
-  border-color: var(--mustard);
-}
-
-.reel-pitch-toggle-on .reel-pitch-label {
-  color: var(--mustard);
-}
-
 /* Sliders: global reel timeline, volume */
 .reel-global {
   display: flex;

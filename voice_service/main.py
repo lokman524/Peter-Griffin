@@ -9,7 +9,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, List
+from typing import Any, List, Optional
 
 import numpy as np
 import soundfile as sf
@@ -67,8 +67,15 @@ def _resolve_device():
 # Actual device in use, the env request, and a CUDA-init error (if any).
 device, REQUESTED_DEVICE, _device_error = _resolve_device()
 
-# Speaker reference clip, resolved from this module's directory (not the CWD).
-REFERENCE_WAV = Path(__file__).resolve().parent / "ref.wav"
+# Per-speaker reference clips, resolved from this module's directory (not the
+# CWD). Every supported speaker has its own voice reference; requests name a
+# speaker explicitly and default to PETER when omitted.
+_APP_DIR = Path(__file__).resolve().parent
+SPEAKER_REFS = {
+    "PETER": _APP_DIR / "ref.wav",
+    "STEWIE": _APP_DIR / "speaker_refs" / "stewie.wav",
+}
+DEFAULT_SPEAKER = "PETER"
 
 # Per-request scratch directory; the compose bind mount puts it on the host.
 OUTPUT_DIR = Path(os.environ.get("OUTPUT_DIR", "/app/output/tmp"))
@@ -94,8 +101,9 @@ _render_lock = threading.Semaphore(1)
 # e.g. `docker compose exec tts-api rm -rf /models/cache/synth`.
 SYNTH_CACHE_DIR = Path(os.environ.get("SYNTH_CACHE_DIR", "/models/cache/synth"))
 # v2 adds WHISPER_MODEL to the key, invalidating entries that could carry words
-# from a different alignment checkpoint.
-SYNTH_CACHE_VERSION = "v2"
+# from a different alignment checkpoint. v3 adds the speaker and that speaker's
+# reference hash, so PETER and STEWIE lines never share a cache entry.
+SYNTH_CACHE_VERSION = "v3"
 
 # XTTS inference is serialized (the GPU model is not thread-safe): one
 # synthesis at a time. Alignment is deliberately NOT covered by this lock:
@@ -123,13 +131,15 @@ _XTTS_FILES = ("model.pth", "config.json", "vocab.json", "speakers_xtts.pth")
 _xtts_state = "loading"  # "loading" -> "ready" | "failed"
 _tts = None
 _tts_error = None
-# Precomputed conditioning latents for REFERENCE_WAV, reused by every line.
-# `None` selects the `speaker_wav` fallback path.
-_speaker_latents = None
+# Precomputed conditioning latents per speaker (`PETER`/`STEWIE`), reused by
+# every line. A missing entry selects the `speaker_wav` fallback for that
+# speaker only.
+_speaker_latents = {}
 
-# SHA-256 of `ref.wav`, computed once at startup and part of every cache key so
-# changing the reference clip invalidates cached audio automatically.
-_reference_hash = None
+# SHA-256 of each speaker's reference clip, computed once at startup and part of
+# every cache key so changing a reference clip invalidates its cached audio
+# automatically.
+_reference_hashes = {}
 _reference_hash_lock = threading.Lock()
 
 
@@ -153,18 +163,51 @@ def _xtts_cached():
         return False
 
 
-def _precompute_speaker_latents(tts):
-    """Compute the XTTS conditioning latents for REFERENCE_WAV once.
+def _normalize_speaker(speaker, label="speaker"):
+    """Canonical uppercase speaker name, defaulting PETER; 400 when unknown."""
+    if speaker is None:
+        return DEFAULT_SPEAKER
+    if not isinstance(speaker, str):
+        raise HTTPException(status_code=400, detail=f"{label} must be a string")
+    candidate = speaker.strip().upper()
+    if not candidate:
+        return DEFAULT_SPEAKER
+    if candidate not in SPEAKER_REFS:
+        supported = ", ".join(SPEAKER_REFS)
+        raise HTTPException(
+            status_code=400,
+            detail=f"{label} {speaker!r} is not supported; expected one of: {supported}",
+        )
+    return candidate
+
+
+def _resolve_speakers(speakers, count):
+    """Per-line speaker list aligned with `lines`; omitted means all PETER."""
+    if speakers is None:
+        return [DEFAULT_SPEAKER] * count
+    if len(speakers) != count:
+        raise HTTPException(
+            status_code=400,
+            detail=f"speakers must contain {count} entries to match lines, got {len(speakers)}",
+        )
+    return [
+        _normalize_speaker(speaker, label=f"speakers[{index}]")
+        for index, speaker in enumerate(speakers)
+    ]
+
+
+def _precompute_speaker_latents(tts, speaker):
+    """Compute the XTTS conditioning latents for one speaker reference once.
 
     This mirrors what `Xtts.synthesize` does for every `speaker_wav` call
     (`get_conditioning_latents` with the model config's voice settings) but
     keeps the resulting `(gpt_cond_latent, speaker_embedding)` pair for reuse
-    instead of re-encoding `ref.wav` on every line.
+    instead of re-encoding the reference clip on every line.
     """
     model = tts.synthesizer.tts_model
     config = getattr(model, "config", {}) or {}
     return model.get_conditioning_latents(
-        audio_path=str(REFERENCE_WAV),
+        audio_path=str(SPEAKER_REFS[speaker]),
         max_ref_length=config.get("max_ref_len", 30),
         gpt_cond_len=config.get("gpt_cond_len", 30),
         gpt_cond_chunk_len=config.get("gpt_cond_chunk_len", 4),
@@ -191,18 +234,21 @@ def _bootstrap():
             if not _xtts_cached():
                 print("xtts: downloading…", flush=True)
             _tts = TTS(XTTS_MODEL).to(device)
-            try:
-                _speaker_latents = _precompute_speaker_latents(_tts)
-                print(
-                    f"xtts: speaker latents ready in {time.monotonic() - started:.1f}s",
-                    flush=True,
-                )
-            except Exception as exc:
-                _speaker_latents = None
-                print(
-                    f"xtts: speaker latents unavailable ({exc}); falling back to speaker_wav",
-                    flush=True,
-                )
+            for speaker in SPEAKER_REFS:
+                try:
+                    _speaker_latents[speaker] = _precompute_speaker_latents(_tts, speaker)
+                    print(
+                        f"xtts: speaker latents ready for {speaker} in "
+                        f"{time.monotonic() - started:.1f}s",
+                        flush=True,
+                    )
+                except Exception as exc:
+                    _speaker_latents.pop(speaker, None)
+                    print(
+                        f"xtts: speaker latents unavailable for {speaker} ({exc}); "
+                        "falling back to speaker_wav",
+                        flush=True,
+                    )
             _xtts_state = "ready"
             print(
                 f"xtts: ready on {device} in {time.monotonic() - started:.1f}s",
@@ -296,16 +342,19 @@ def _health_body():
 # Define request model
 class TextInput(BaseModel):
     text: str
+    speaker: str = DEFAULT_SPEAKER
 
 
 class SynthRequest(BaseModel):
     text: str
     language: str = "en"
+    speaker: str = DEFAULT_SPEAKER
 
 
 class BatchSynthRequest(BaseModel):
     lines: List[str]
     language: str = "en"
+    speakers: Optional[List[str]] = None
 
 
 class RenderReelRequest(BaseModel):
@@ -446,29 +495,35 @@ def _require_models_ready():
     get_tts()
 
 
-def _reference_identity():
-    """SHA-256 of the reference clip, read once and reused for every key."""
-    global _reference_hash
-    if _reference_hash is None:
+def _reference_identity(speaker=DEFAULT_SPEAKER):
+    """SHA-256 of one speaker's reference clip, read once and reused per key."""
+    speaker = _normalize_speaker(speaker)
+    if speaker not in _reference_hashes:
         with _reference_hash_lock:
-            if _reference_hash is None:
+            if speaker not in _reference_hashes:
                 try:
-                    _reference_hash = hashlib.sha256(REFERENCE_WAV.read_bytes()).hexdigest()
+                    _reference_hashes[speaker] = hashlib.sha256(
+                        SPEAKER_REFS[speaker].read_bytes()
+                    ).hexdigest()
                 except OSError as exc:
-                    print(f"synth cache: reference audio unavailable ({exc})", flush=True)
-                    _reference_hash = "unavailable"
-    return _reference_hash
+                    print(
+                        f"synth cache: reference audio for {speaker} unavailable ({exc})",
+                        flush=True,
+                    )
+                    _reference_hashes[speaker] = "unavailable"
+    return _reference_hashes[speaker]
 
 
-def _voice_settings():
+def _voice_settings(speaker=DEFAULT_SPEAKER):
     """The synthesis settings that affect the produced audio, for the key."""
+    speaker = _normalize_speaker(speaker)
     config = {}
     tts = _tts
     if tts is not None:
         model = getattr(getattr(tts, "synthesizer", None), "tts_model", None)
         config = getattr(model, "config", {}) or {}
     return {
-        "path": "latents" if _speaker_latents is not None else "speaker_wav",
+        "path": "latents" if speaker in _speaker_latents else "speaker_wav",
         "split_sentences": True,
         "temperature": config.get("temperature", 0.75),
         "length_penalty": config.get("length_penalty", 1.0),
@@ -478,16 +533,18 @@ def _voice_settings():
     }
 
 
-def _synth_cache_key(text, language):
+def _synth_cache_key(text, language, speaker=DEFAULT_SPEAKER):
     """Stable SHA-256 over the canonical JSON identity of one voiced line."""
+    speaker = _normalize_speaker(speaker)
     payload = {
         "cache_version": SYNTH_CACHE_VERSION,
         "text": text,
         "language": language or "en",
+        "speaker": speaker,
         "model": XTTS_MODEL,
         "whisper_model": WHISPER_MODEL,
-        "reference_sha256": _reference_identity(),
-        "settings": _voice_settings(),
+        "reference_sha256": _reference_identity(speaker),
+        "settings": _voice_settings(speaker),
     }
     canonical = json.dumps(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
@@ -585,20 +642,22 @@ def _cache_put(key, audio, duration, words):
                 pass
 
 
-def _synthesize_to_file(text, language="en"):
+def _synthesize_to_file(text, language="en", speaker=DEFAULT_SPEAKER):
     """Run only the XTTS synthesis step (serialized) and return the WAV path."""
+    speaker = _normalize_speaker(speaker)
     tts = get_tts()
     _ensure_output_dir()
     audio_path = OUTPUT_DIR / f"{uuid.uuid4().hex}.wav"
     language = language or "en"
     try:
         with _tts_lock:
-            if _speaker_latents is not None:
-                _synthesize_with_latents(tts, text, language, audio_path, _speaker_latents)
+            latents = _speaker_latents.get(speaker)
+            if latents is not None:
+                _synthesize_with_latents(tts, text, language, audio_path, latents)
             else:
                 tts.tts_to_file(
                     text=text,
-                    speaker_wav=str(REFERENCE_WAV),
+                    speaker_wav=str(SPEAKER_REFS[speaker]),
                     language=language,
                     file_path=str(audio_path),
                 )
@@ -640,16 +699,18 @@ def _align_clip(audio_path, language="en"):
         _unlink(audio_path)
 
 
-def _synthesize_many(lines, language="en", label="text"):
+def _synthesize_many(lines, language="en", speakers=None, label="text"):
     """Synthesize and align lines in input order, pipelining both stages.
 
     Each line is looked up in the persistent cache first; a hit skips both XTTS
     and Whisper entirely. Misses are synthesized under `_tts_lock`, then their
     alignment is submitted to the single align worker; the next line synthesizes
     while the previous one aligns. All handlers share that worker, so Whisper is
-    still never used concurrently.
+    still never used concurrently. `speakers` is aligned with `lines`; omitted
+    means every line is voiced as PETER.
     """
     _validate_lines(lines, label=label)
+    resolved_speakers = _resolve_speakers(speakers, len(lines))
     _require_models_ready()
     _ensure_output_dir()
 
@@ -657,12 +718,13 @@ def _synthesize_many(lines, language="en", label="text"):
     pending = []
     try:
         for index, text in enumerate(lines):
-            cache_key = _synth_cache_key(text, language)
+            speaker = resolved_speakers[index]
+            cache_key = _synth_cache_key(text, language, speaker)
             cached = _cache_get(cache_key)
             if cached is not None:
                 results[index] = cached
                 continue
-            audio_path = _synthesize_to_file(text, language)
+            audio_path = _synthesize_to_file(text, language, speaker)
             try:
                 future = _ALIGN_EXECUTOR.submit(_align_clip, audio_path, language)
             except Exception:
@@ -720,7 +782,7 @@ def _discard_prefetch(future):
     future.add_done_callback(after)
 
 
-def _stream_synthesized_many(lines, language="en"):
+def _stream_synthesized_many(lines, language="en", speakers=None):
     """Yield per-line cache/synthesis/alignment events in input order.
 
     Mirrors `_synthesize_many`'s pipeline (persistent cache, serialized XTTS
@@ -733,15 +795,17 @@ def _stream_synthesized_many(lines, language="en"):
     files are cleaned up.
     """
     n = len(lines)
+    resolved_speakers = _resolve_speakers(speakers, n)
 
     def prepare(index):
         """Look up the cache, else synthesize and submit alignment for one line."""
         text = lines[index]
-        cache_key = _synth_cache_key(text, language)
+        speaker = resolved_speakers[index]
+        cache_key = _synth_cache_key(text, language, speaker)
         cached = _cache_get(cache_key)
         if cached is not None:
             return ("ready", cached)
-        audio_path = _synthesize_to_file(text, language)
+        audio_path = _synthesize_to_file(text, language, speaker)
         try:
             future = _ALIGN_EXECUTOR.submit(_align_clip, audio_path, language)
         except Exception:
@@ -783,9 +847,11 @@ def _stream_synthesized_many(lines, language="en"):
             _discard_prefetch(future)
 
 
-def _synthesize(text, language="en"):
+def _synthesize(text, language="en", speaker=DEFAULT_SPEAKER):
     """Synthesize one line and align it (`(wav_bytes, duration, words)`)."""
-    return _synthesize_many([text], language=language, label="text")[0]
+    # Validate here so a single-line 400 names `speaker`, not `speakers[0]`.
+    speaker = _normalize_speaker(speaker)
+    return _synthesize_many([text], language=language, speakers=[speaker], label="text")[0]
 
 
 def _clip_response(clip):
@@ -803,9 +869,10 @@ def warm_models():
     _ensure_output_dir()
     # Still ahead of the bootstrap thread: stale scratch WAVs are swept at once.
     _sweep_stale_outputs()
-    # Hash the reference clip once and make sure the cache dir exists (both are
-    # best-effort; a failure only logs and leaves synthesis uncached).
-    _reference_identity()
+    # Hash each speaker's reference clip once and make sure the cache dir exists
+    # (both are best-effort; a failure only logs and leaves synthesis uncached).
+    for _speaker in SPEAKER_REFS:
+        _reference_identity(_speaker)
     if _ensure_synth_cache_dir():
         # Interrupted atomic writes leave `*.tmp` scratch files behind; sweep
         # stale ones at startup like the output scratch directory.
@@ -825,7 +892,8 @@ def get_voice_or_root(
     text: str = Query(None, description="Text to convert to speech"),
     speaker_id: str = Query(default="", description="Speaker ID (optional)"),
     style_wav: str = Query(default="", description="Style wav (optional)"),
-    language_id: str = Query(default="en", description="Language ID")
+    language_id: str = Query(default="en", description="Language ID"),
+    speaker: str = Query(default=DEFAULT_SPEAKER, description="Speaker (PETER or STEWIE)")
 ):
     """Root endpoint that handles both status and TTS requests"""
 
@@ -836,7 +904,9 @@ def get_voice_or_root(
             return JSONResponse(content={"message": "TTS API is running", **body}, status_code=status_code)
         return {"message": "TTS API is running", "status": "healthy"}
 
-    audio, _duration, _words = _synthesize(text, language=language_id or "en")
+    audio, _duration, _words = _synthesize(
+        text, language=language_id or "en", speaker=speaker
+    )
     return Response(content=audio, media_type="audio/wav")
 
 
@@ -850,12 +920,18 @@ async def health_check():
 
 @app.post("/synthesize")
 def synthesize(text_input: SynthRequest):
-    return _clip_response(_synthesize(text_input.text, language=text_input.language))
+    return _clip_response(
+        _synthesize(
+            text_input.text, language=text_input.language, speaker=text_input.speaker
+        )
+    )
 
 
 @app.post("/synthesize_batch")
 def synthesize_batch(batch: BatchSynthRequest):
-    clips = _synthesize_many(batch.lines, language=batch.language, label="lines")
+    clips = _synthesize_many(
+        batch.lines, language=batch.language, speakers=batch.speakers, label="lines"
+    )
     return {"results": [_clip_response(clip) for clip in clips]}
 
 
@@ -868,9 +944,12 @@ def synthesize_batch_stream(batch: BatchSynthRequest):
     stream has started arrive as `{"index": i, "error": "..."}` and end it.
     """
     _validate_lines(batch.lines, label="lines")
+    speakers = _resolve_speakers(batch.speakers, len(batch.lines))
     _require_models_ready()
     _ensure_output_dir()
-    events = _stream_synthesized_many(batch.lines, language=batch.language)
+    events = _stream_synthesized_many(
+        batch.lines, language=batch.language, speakers=speakers
+    )
 
     def encode():
         for event in events:
@@ -881,7 +960,9 @@ def synthesize_batch_stream(batch: BatchSynthRequest):
 
 @app.post("/get_voice")
 def get_voice(text_input: TextInput):
-    audio, _duration, _words = _synthesize(text_input.text)
+    audio, _duration, _words = _synthesize(
+        text_input.text, speaker=text_input.speaker
+    )
     return Response(content=audio, media_type="audio/wav")
 
 

@@ -168,6 +168,45 @@ class ValidationCapTests(unittest.TestCase):
             self.assertEqual(ctx.exception.status_code, 400)
 
 
+class SpeakerPortraitTests(unittest.TestCase):
+    def test_speaker_files_are_peter_and_stewie_only(self):
+        self.assertEqual(set(render.SPEAKER_FILES), {"PETER", "STEWIE"})
+        self.assertEqual(render.SPEAKER_FILES["PETER"], "characters/peter.png")
+        self.assertEqual(render.SPEAKER_FILES["STEWIE"], "characters/stewie.png")
+        self.assertEqual(render.DEFAULT_SPEAKER, "PETER")
+        self.assertNotIn("lois", " ".join(render.SPEAKER_FILES.values()).lower())
+
+    def test_normalize_speaker_accepts_peter_and_stewie(self):
+        self.assertEqual(render._normalize_speaker({"speaker": "PETER"}), "PETER")
+        self.assertEqual(render._normalize_speaker({"speaker": "stewie"}), "STEWIE")
+        self.assertEqual(render._normalize_speaker({"speaker": "  Stewie "}), "STEWIE")
+
+    def test_unknown_or_missing_speaker_falls_back_to_peter(self):
+        for content in (
+            {},
+            {"speaker": None},
+            {"speaker": ""},
+            {"speaker": 42},
+            {"speaker": "LOIS"},
+            {"speaker": "BRIAN"},
+        ):
+            with self.subTest(content=content):
+                self.assertEqual(render._normalize_speaker(content), "PETER")
+
+    def test_character_mask_selects_peter_and_stewie_portraits(self):
+        assets = Path(os.environ.get("RENDER_ASSETS_DIR", "/render_assets"))
+        if not (assets / "characters" / "stewie.png").is_file():
+            self.skipTest("render assets not mounted")
+        render._BASE_OVERLAY_CACHE.clear()
+        peter = render._character_mask(assets, "PETER")
+        stewie = render._character_mask(assets, "STEWIE")
+        self.assertEqual(peter.size, (render.WIDTH, render.HEIGHT))
+        self.assertEqual(stewie.size, (render.WIDTH, render.HEIGHT))
+        self.assertNotEqual(peter.tobytes(), stewie.tobytes())
+        with self.assertRaises(KeyError):
+            render._character_mask(assets, "LOIS")
+
+
 class CancellationTests(unittest.TestCase):
     def test_pre_cancelled_render_raises(self):
         event = threading.Event()

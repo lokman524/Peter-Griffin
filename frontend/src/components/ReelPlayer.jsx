@@ -4,10 +4,9 @@ import reelBackground from "../assets/reel-background.mp4";
 import reelBackgroundMinecraft from "../assets/reel-background-minecraft.mp4";
 import peterImage from "../assets/characters/peter.png";
 import stewieImage from "../assets/characters/stewie.png";
-import loisImage from "../assets/characters/lois.png";
 import "./ReelPlayer.css";
 
-/** Reel voice segments always play at 1.5×; the toggle only controls pitch. */
+/** Reel voice segments always play and export at 1.5× with original pitch. */
 const REEL_PLAYBACK_RATE = 1.5;
 
 /** Decorative reel backgrounds; one is chosen at random per generated reel. */
@@ -39,12 +38,6 @@ const SPEAKER_CHARACTERS = {
     initials: "SG",
     image: stewieImage,
   },
-  LOIS: {
-    name: "Lois Griffin",
-    username: "lois.griffin",
-    initials: "LG",
-    image: loisImage,
-  },
 };
 
 /** Normalize the backend speaker label, defaulting unknown/missing to PETER. */
@@ -54,8 +47,8 @@ function normalizeSpeaker(speaker) {
   return label in SPEAKER_CHARACTERS ? label : DEFAULT_SPEAKER;
 }
 
-/** Apply the fixed reel playback rate and the pitch-preservation preference. */
-function applyPlaybackSettings(audio, preservePitch) {
+/** Apply the fixed 1.5× reel playback rate with original pitch preserved. */
+function applyPlaybackSettings(audio) {
   if (!audio) return;
   try {
     audio.playbackRate = REEL_PLAYBACK_RATE;
@@ -66,7 +59,7 @@ function applyPlaybackSettings(audio, preservePitch) {
   for (const property of ["preservesPitch", "webkitPreservesPitch", "mozPreservesPitch"]) {
     if (property in audio) {
       try {
-        audio[property] = preservePitch;
+        audio[property] = true;
       } catch {
         // Ignore unsupported pitch-preservation properties.
       }
@@ -161,7 +154,6 @@ function ReelPlayer({
   const audioRef = useRef(null);
   const backgroundRef = useRef(null);
   const onErrorRef = useRef(onError);
-  const preservePitchRef = useRef(true);
   const pendingSeekRef = useRef(null);
   const playIntentRef = useRef(true);
   const isPlayingRef = useRef(false);
@@ -184,7 +176,6 @@ function ReelPlayer({
   const [isMuted, setIsMuted] = useState(false);
   const [volume, setVolume] = useState(1);
   const [volumeOpen, setVolumeOpen] = useState(false);
-  const [preservePitch, setPreservePitch] = useState(true);
   const [lastSpeaker, setLastSpeaker] = useState(DEFAULT_SPEAKER);
   const [segmentDurations, setSegmentDurations] = useState([]);
   const [pauseElapsed, setPauseElapsed] = useState(0);
@@ -209,13 +200,6 @@ function ReelPlayer({
   useEffect(() => {
     onErrorRef.current = onError;
   }, [onError]);
-
-  // Keep the fixed 1.5× rate and pitch preference on the media element whenever
-  // the toggle changes, without touching playback position or play state.
-  useEffect(() => {
-    preservePitchRef.current = preservePitch;
-    applyPlaybackSettings(audioRef.current, preservePitch);
-  }, [preservePitch]);
 
   // A new reel (streamKey change) picks a fresh random background; appending
   // segments within the same stream or replaying keeps the chosen clip.
@@ -425,8 +409,8 @@ function ReelPlayer({
 
   // Prefetch the rendered MP4 in the background as soon as the complete reel is
   // known (after a streaming reel's done event). Restarts on a new streamKey,
-  // background or pitch toggle/retry, aborting any in-flight export, and keeps
-  // at most one object URL for the current reel.
+  // background or retry, aborting any in-flight export, and keeps at most one
+  // object URL for the current reel. Export is always 1.5× with preserved pitch.
   useEffect(() => {
     if (exportUrlRef.current) {
       URL.revokeObjectURL(exportUrlRef.current);
@@ -451,7 +435,7 @@ function ReelPlayer({
     exportReelMp4(reel, {
       background: exportBackground,
       speed: REEL_PLAYBACK_RATE,
-      preservePitch,
+      preservePitch: true,
       signal: controller.signal,
     })
       .then((blob) => {
@@ -475,7 +459,7 @@ function ReelPlayer({
       cancelled = true;
       controller.abort();
     };
-  }, [canExport, streamKey, exportBackground, preservePitch, exportAttempt, reel]);
+  }, [canExport, streamKey, exportBackground, exportAttempt, reel]);
 
   // Release the prefetched MP4 object URL when the player unmounts.
   useEffect(
@@ -516,7 +500,7 @@ function ReelPlayer({
     if (!audio) return;
 
     audio.src = current.url;
-    applyPlaybackSettings(audio, preservePitchRef.current);
+    applyPlaybackSettings(audio);
     if (!playIntentRef.current) {
       // Seeking while paused loads the target source without autoplay; the
       // pending offset is applied once metadata arrives.
@@ -620,7 +604,7 @@ function ReelPlayer({
 
   function handlePlay() {
     if (segmentKindRef.current === "pause" && !playIntentRef.current) return;
-    applyPlaybackSettings(audioRef.current, preservePitchRef.current);
+    applyPlaybackSettings(audioRef.current);
     isPlayingRef.current = true;
     setIsPlaying(true);
     syncBackgroundVideo(backgroundRef.current, true);
@@ -643,7 +627,7 @@ function ReelPlayer({
 
   function handleLoadedMetadata() {
     const audio = audioRef.current;
-    applyPlaybackSettings(audio, preservePitchRef.current);
+    applyPlaybackSettings(audio);
     const value = audio?.duration;
     const nextDuration =
       typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
@@ -696,7 +680,7 @@ function ReelPlayer({
     if (!audio) return;
     if (audio.paused) {
       playIntentRef.current = true;
-      applyPlaybackSettings(audio, preservePitchRef.current);
+      applyPlaybackSettings(audio);
       startAudio(audio, {
         onBlocked: () => {
           stopPlaybackForFailure();
@@ -722,13 +706,6 @@ function ReelPlayer({
     } else {
       audio.muted = true;
     }
-  }
-
-  function handleTogglePreservePitch() {
-    const next = !preservePitch;
-    preservePitchRef.current = next;
-    setPreservePitch(next);
-    applyPlaybackSettings(audioRef.current, next);
   }
 
   function handleToggleMute() {
@@ -811,7 +788,7 @@ function ReelPlayer({
   function handleReplayReel() {
     const audio = audioRef.current;
     const first = queue[0];
-    applyPlaybackSettings(audio, preservePitchRef.current);
+    applyPlaybackSettings(audio);
     pendingSeekRef.current = null;
     playIntentRef.current = true;
     setPauseElapsed(0);
@@ -1090,30 +1067,6 @@ function ReelPlayer({
                       strokeLinejoin="round"
                     />
                   </svg>
-                </button>
-
-                <button
-                  type="button"
-                  className={
-                    preservePitch
-                      ? "reel-btn reel-pitch-toggle reel-pitch-toggle-on"
-                      : "reel-btn reel-pitch-toggle"
-                  }
-                  onClick={handleTogglePreservePitch}
-                  aria-label="Preserve pitch"
-                  aria-pressed={preservePitch}
-                  title={
-                    preservePitch
-                      ? "1.5× playback, pitch preserved"
-                      : "1.5× playback, tape-speed pitch"
-                  }
-                >
-                  <span className="reel-pitch-rate" aria-hidden="true">
-                    1.5×
-                  </span>
-                  <span className="reel-pitch-label" aria-hidden="true">
-                    Pitch
-                  </span>
                 </button>
 
                 <div className={volumeOpen ? "reel-volume reel-volume-open" : "reel-volume"}>

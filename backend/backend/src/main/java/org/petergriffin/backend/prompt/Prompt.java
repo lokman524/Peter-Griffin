@@ -11,9 +11,9 @@ public class Prompt {
     /** Appended to the user's content before it reaches the dialogue service. */
     private static final String CONTENT_WRAPPER =
             "\n\nTurn the notes above into a short, natural Family Guy-style conversation about the topic. " +
-            "Peter Griffin must be one of the speakers, and the other speaker must be either Stewie or Lois " +
-            "(pick whichever fits best; do not include any other characters). " +
-            "Write each line as 'SPEAKER: dialogue text' where SPEAKER is exactly PETER, STEWIE or LOIS in uppercase. " +
+            "The conversation is strictly between Peter Griffin and Stewie Griffin: Peter must be one of the speakers " +
+            "and the other speaker must be Stewie (do not include any other characters). " +
+            "Write each line as 'SPEAKER: dialogue text' where SPEAKER is exactly PETER or STEWIE in uppercase. " +
             "Output only the dialogue lines separated by '/'. " +
             "Pauses are rare: a pause line '*TIME TO THINK*' is allowed ONLY immediately after a line that directly asks " +
             "the audience a question (for example 'What do you think?' or 'Can you guess?'); any line containing '*' becomes a pause. " +
@@ -22,7 +22,7 @@ public class Prompt {
             "after statements, greetings, answers, or ordinary character-to-character back-and-forth. " +
             "If the conversation never directly asks the audience a question, include no pause lines. " +
             "Keep lines concise so they are easy to voice, and add natural Family Guy flavour or catchphrases where appropriate " +
-            "(for example 'Hey Stewie', 'Lois!', 'What the deuce?', 'Freakin' sweet') without overdoing it. " +
+            "(for example 'Hey Stewie', 'What the deuce?', 'Freakin' sweet') without overdoing it. " +
             "The voiced conversation must last at least 60 seconds: write at least 16 concise dialogue lines " +
             "(roughly 180+ words total) without filler repetition. " +
             "Below are some ground rules to be followed: " +
