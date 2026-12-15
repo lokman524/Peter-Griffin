@@ -2,15 +2,41 @@ version: '3.8'
 
 services:
   tts-api:
+    # `image:` + `build:` is what makes `up -d` reuse the existing image instead
+    # of rebuilding; rebuilds stay explicit (`--build`, or `npm run deploy`).
+    image: petergriffin/tts-api:local
     build:
       context: ./voice_service
       dockerfile: Dockerfile
     ports:
       - "8000:8000"
     volumes:
+      - tts-models:/models
       - ./output:/app/output
     environment:
       - PYTHONUNBUFFERED=1
+      # One volume holds every model cache: XTTS ($TTS_HOME), Hub downloads
+      # ($HF_HOME) and torch/whisper caches ($XDG_CACHE_HOME). `down -v` drops it.
+      - TTS_HOME=/models
+      - HF_HOME=/models/hf
+      - XDG_CACHE_HOME=/models/cache
+      # Non-interactive replacement for the removed `echo "y" |` pipe; without it
+      # XTTS v2 (tos_required) calls input() and blocks forever in a container.
+      - COQUI_TOS_AGREED=1
+      # Alignment checkpoint (faster-whisper). Same value as aligner.py's default;
+      # set here so the model is visible in compose and a `tiny.en` experiment is
+      # a one-line edit.
+      - WHISPER_MODEL=base.en
+    # A crashed uvicorn or a host reboot must not leave TTS silently dead.
+    restart: unless-stopped
+    # Stdlib-only probe: T1 removed `curl` from the image. `start_period: 600s`
+    # keeps a many-minute first download "starting", not "unhealthy".
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 600s
 
   backend:
     build:
@@ -39,3 +65,8 @@ services:
       - "3000:80"
     depends_on:
       - backend
+
+# Model weights live here, never in an image layer. Deleting it (`down -v`)
+# forces a ~2 GB re-download on the next start.
+volumes:
+  tts-models:

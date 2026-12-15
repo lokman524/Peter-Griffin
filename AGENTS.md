@@ -15,6 +15,9 @@ word-level subtitle timings, and a playable video reel.
 - install: `npm run setup` (frontend deps only; Java/Python run in Docker or via local toolchains)
 - dev: `npm run dev` — Vite on 5173, **dev only**; full stack: `docker compose up` serves
   the app at `http://localhost:3000` (nginx `web` service, `/api` proxied to 8080)
+- stack: `docker compose up -d` reuses the built `petergriffin/tts-api:local` image (no
+  rebuild); the first run downloads XTTS + Whisper (~2 GB) into the `tts-models` volume,
+  later starts reuse it (`/health` answers 503 `loading` until both models are ready)
 - check: `npm run check` — frontend lint+build (Linux-safe), backend tests (fails if 0
   execute), python syntax (`compileall voice_service`)
 - ci: push any branch — `.github/workflows/ci.yml` runs `check` + `docker`
@@ -23,7 +26,8 @@ word-level subtitle timings, and a playable video reel.
 - migrate: `npm run migrate` — **none**, this stack has no database
 - deploy: `npm run deploy` — `docker compose up -d --build` + health probe
 - rollback: `npm run rollback -- --yes` — redeploy the previous recorded commit
-- destructive: `docker compose down -v`, `git reset --hard`, `git clean`, deleting `voice_storage/`
+- destructive: `docker compose down -v` (drops the `tts-models` volume → ~2 GB model
+  re-download), `git reset --hard`, `git clean`, deleting `voice_storage/`
 
 ## Map
 

@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+output/
+output.wav
+.git/
+.env*
+.venv/
+.tts_cache/
+*.log
+Dockerfile
+.dockerignore

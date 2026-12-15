@@ -1,57 +1,94 @@
+# syntax=docker/dockerfile:1
+
+# ---------------------------------------------------------------------------
+# Stage 1: builder
+# Resolves and builds every wheel once, with the compilers and a persistent pip
+# cache. Nothing from this stage reaches the final image except /wheels.
+# No model weights are downloaded here: they arrive at runtime into the
+# tts-models volume (see compose.yaml).
+# ---------------------------------------------------------------------------
+FROM python:3.11-slim AS builder
+
+WORKDIR /app
+
+# Compilers are needed to build the remaining sdists (python-crfsuite, …).
+# They stay in this discarded stage only.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt .
+
+# The torch pins in the constraint file keep a transitive `torch` requirement
+# on the CPU wheel below instead of the CUDA one. (The old `setuptools<81` entry
+# is gone with openai-whisper, whose sdist was the only thing that needed it.)
+RUN printf 'torch==2.8.0+cpu\ntorchaudio==2.8.0+cpu\n' > /tmp/build-constraints.txt
+ENV PIP_CONSTRAINT=/tmp/build-constraints.txt
+
+# CPU-only torch first, from the CPU index. The default PyPI wheel drags in
+# ~4.5 GB of nvidia-* CUDA libraries this CPU-only service never uses.
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install --extra-index-url https://download.pytorch.org/whl/cpu \
+        torch==2.8.0+cpu torchaudio==2.8.0+cpu
+
+# Build the wheelhouse. The filtered requirements file drops the torch/torchaudio
+# lines so the bulk resolver cannot re-resolve them to the CUDA wheels; the two
+# +cpu wheels are downloaded explicitly instead. The nvidia assertion fails the
+# build if a CUDA wheel sneaks back in.
+RUN --mount=type=cache,target=/root/.cache/pip \
+    grep -viE '^(torch|torchaudio)[=<>! ]' requirements.txt > /tmp/requirements-wheel.txt \
+    && pip wheel --wheel-dir /wheels \
+        --extra-index-url https://download.pytorch.org/whl/cpu \
+        -r /tmp/requirements-wheel.txt \
+    && pip download --dest /wheels \
+        --extra-index-url https://download.pytorch.org/whl/cpu \
+        torch==2.8.0+cpu torchaudio==2.8.0+cpu \
+    && if ls /wheels | grep -qi '^nvidia'; then \
+        echo "ERROR: CUDA wheels in the wheelhouse:"; ls /wheels | grep -i '^nvidia'; exit 1; \
+    fi \
+    && echo "wheelhouse ok: no nvidia wheels"
+
+# ---------------------------------------------------------------------------
+# Stage 2: runtime
+# Installs only from the wheelhouse: no compiler, no git, no network, no pip
+# cache, no model weights.
+# ---------------------------------------------------------------------------
 FROM python:3.11-slim
 
 WORKDIR /app
 
-# Install system dependencies
-RUN apt-get update && apt-get install -y \
-    libsndfile1 \
-    ffmpeg \
-    git \
-    curl \
+# libsndfile1 is what soundfile (XTTS WAV output) links against. No ffmpeg:
+# Debian's ffmpeg package drags in ~450 MB of libav*/mesa/sdl2 that nothing here
+# uses — faster-whisper decodes through PyAV (`av.libs`, bundled FFmpeg) and the
+# service never shells out to the ffmpeg CLI. Proven in measurements.md §7.7.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libsndfile1 \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy requirements file
 COPY requirements.txt .
 
-# Install CPU-only torch first. The default PyPI wheel drags in ~4.5 GB of
-# nvidia-* CUDA libraries that this CPU container never uses. The pinned
-# torch==2.8.0 / torchaudio==2.8.0 in requirements.txt are satisfied by these
-# +cpu builds (a local version segment matches ==2.8.0), so the resolver below
-# will not replace them with the CUDA wheels.
-RUN pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu \
-    torch==2.8.0+cpu torchaudio==2.8.0+cpu
+# Mount the wheelhouse instead of copying it: a COPY layer would keep all ~640 MB
+# of wheels in the image history even after `rm -rf /wheels`, because deleting a
+# file never shrinks the layer that added it.
+#
+# The `pip uninstall` at the end runs in the same layer as the install, so the
+# 229 MB of gruut language packs pulled in by coqui-tts's `gruut[de,es,fr]` extra
+# never survive into a committed layer. XTTS tokenizes its own languages; English
+# plus de/es/fr synthesis and alignment pass without them (§7.7). The requirements
+# pins stay as they are: deleting the lines alone would only let the resolver
+# reinstall the packs, new and unpinned (§7.3).
+RUN --mount=from=builder,source=/wheels,target=/wheels \
+    pip install --no-cache-dir --no-index --find-links=/wheels -r requirements.txt \
+    && pip uninstall -y gruut-lang-de gruut-lang-es gruut-lang-fr
 
-# Install the rest of the pinned dependencies.
-# openai-whisper ships only an sdist whose setup.py imports pkg_resources, which
-# setuptools >= 81 no longer provides. pip applies PIP_CONSTRAINT to isolated
-# build environments too, so constrain the builder instead of the runtime set.
-RUN printf 'setuptools<81\n' > /tmp/build-constraints.txt \
-    && PIP_CONSTRAINT=/tmp/build-constraints.txt pip install --no-cache-dir -r requirements.txt \
-    && rm -f /tmp/build-constraints.txt
-
-# Set environment variables to avoid interactive prompts
-ENV PYTHONUNBUFFERED=1
-ENV TTS_CACHE_DIR=/app/.tts_cache
-
-# Pre-download the TTS model to avoid runtime prompts
-# Use echo to automatically accept the license agreement
-RUN echo "y" | python -c "from TTS.api import TTS; import torch; device='cuda' if torch.cuda.is_available() else 'cpu'; TTS('tts_models/multilingual/multi-dataset/xtts_v2').to(device)" || echo "Model download completed"
-
-# Pre-download the Whisper alignment weights (~145 MB) so the first request is
-# not a mystery stall. Warn-only on purpose: a flaky network here must not brick
-# the build. If the weights are missing the service still starts and answers
-# 503 for synthesis instead of crashing.
-RUN python -c "import os, whisper; whisper.load_model(os.environ.get('WHISPER_MODEL', 'base'))" || echo "Whisper model download skipped"
-
-# Copy application code
+# Application code and the reference clip (weights live in the volume).
 COPY main.py .
 COPY aligner.py .
-
-# Copy reference audio file (assuming ref.wav exists)
 COPY ref.wav .
 
-# Expose port
+ENV PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1
+
 EXPOSE 8000
 
-# Command to run the FastAPI application
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]

@@ -31,45 +31,110 @@ STALE_AFTER_SECONDS = 60 * 60
 # (Starlette runs them in its threadpool), which keeps `/health` responsive.
 _inference_lock = threading.Semaphore(1)
 
-# Initialize TTS. A failed load keeps the service (and `/health`) up and makes
-# the synthesis endpoints answer 503 instead of crashing the container.
+# Model state. XTTS and Whisper are tracked independently and both start in
+# "loading": the startup handler hands the actual downloads/loads to a daemon
+# thread so uvicorn listens immediately and the first run (which fetches ~1.9 GB
+# into the model volume) is a "loading" service, not a silent container start.
+# Retry is "restart the container" — there is deliberately no in-process retry
+# loop, which is how a half-populated cache happens.
+XTTS_MODEL = "tts_models/multilingual/multi-dataset/xtts_v2"
+_XTTS_DIR_NAME = "tts_models--multilingual--multi-dataset--xtts_v2"
+_XTTS_FILES = ("model.pth", "config.json", "vocab.json", "speakers_xtts.pth")
+
+_xtts_state = "loading"  # "loading" -> "ready" | "failed"
 _tts = None
 _tts_error = None
-try:
-    _tts = TTS("tts_models/multilingual/multi-dataset/xtts_v2").to(device)
-except Exception as exc:
-    _tts_error = f"XTTS failed to load on {device}: {exc}"
-    print(_tts_error, flush=True)
+
+
+def _xtts_cache_dir():
+    """Where Coqui stores XTTS v2 (`trainer.io.get_user_data_dir("tts")`).
+
+    Mirrors the library: `$TTS_HOME`, else `$XDG_DATA_HOME`, else
+    `~/.local/share`, followed by `tts/<model dir>`. In compose these point into
+    the `tts-models` volume, which is what makes a restart cheap.
+    """
+    base = os.environ.get("TTS_HOME") or os.environ.get("XDG_DATA_HOME")
+    root = Path(base) if base else Path.home() / ".local" / "share"
+    return root / "tts" / _XTTS_DIR_NAME
+
+
+def _xtts_cached():
+    """True when the XTTS v2 weights are already on disk (i.e. in the volume)."""
+    try:
+        return all((_xtts_cache_dir() / name).is_file() for name in _XTTS_FILES)
+    except OSError:
+        return False
+
+
+def _bootstrap():
+    """Download/load both models off the request path, one log line per state.
+
+    Runs in a daemon thread started by the startup handler. A failed load leaves
+    the service (and `/health`) up and makes the synthesis endpoints answer 503
+    instead of crashing the container.
+    """
+    global _tts, _xtts_state, _tts_error
+
+    started = time.monotonic()
+    try:
+        if not _xtts_cached():
+            print("xtts: downloading…", flush=True)
+        _tts = TTS(XTTS_MODEL).to(device)
+        _xtts_state = "ready"
+        print(f"xtts: ready in {time.monotonic() - started:.1f}s", flush=True)
+    except Exception as exc:
+        _tts_error = f"XTTS failed to load on {device}: {exc}"
+        _xtts_state = "failed"
+        print(f"xtts: failed after {time.monotonic() - started:.1f}s: {exc}", flush=True)
+
+    try:
+        # Same singleton as the request path; it prints its own load marker.
+        get_whisper()
+    except Exception as exc:
+        # Warn loudly but stay up: `/health` still answers and requests get 503.
+        print(f"whisper warm-up failed: {exc}", flush=True)
 
 
 def get_tts():
-    if _tts is None:
-        raise HTTPException(status_code=503, detail=_tts_error or "XTTS model not loaded")
-    return _tts
+    """Return the loaded model, or raise 503 without ever waiting on the load."""
+    if _xtts_state == "ready" and _tts is not None:
+        return _tts
+    if _xtts_state == "failed":
+        raise HTTPException(status_code=503, detail=_tts_error or "XTTS model failed to load")
+    raise HTTPException(status_code=503, detail="models are still loading")
 
 
 def _health_body():
     """Model-state report and the HTTP status that matches it.
 
-    The healthy body is unchanged from earlier releases (`npm run smoke` and
-    `npm run deploy` grep it for "healthy"); when either model is unusable the
-    same fields report "degraded" plus the reason.
+    The healthy body keeps `status: "healthy"` (which `npm run smoke` and
+    `npm run deploy` grep for) and reports the active engine as `provider`, so
+    "the voice did not change silently" is checkable without the logs; while
+    either model is still loading the same fields report "loading" (503) and
+    after a failure "degraded" (503), both with the reason in `detail`.
     """
-    xtts_loaded = _tts is not None
-    whisper_loaded = is_loaded()
-    if xtts_loaded and whisper_loaded:
-        return {"status": "healthy", "device": device, "whisper": WHISPER_MODEL}, 200
+    xtts_ready = _xtts_state == "ready" and _tts is not None
+    whisper_ready = is_loaded()
+    if xtts_ready and whisper_ready:
+        return {
+            "status": "healthy",
+            "provider": "xtts_v2",
+            "device": device,
+            "whisper": WHISPER_MODEL,
+        }, 200
     reasons = []
-    if not xtts_loaded:
-        reasons.append(_tts_error or "XTTS model not loaded")
-    if not whisper_loaded:
-        reasons.append(f"whisper unavailable: {load_error() or 'model not loaded'}")
+    if not xtts_ready:
+        reasons.append(_tts_error or "XTTS model is still loading")
+    if not whisper_ready:
+        reasons.append(f"whisper unavailable: {load_error() or 'model is still loading'}")
+    failed = _xtts_state == "failed" or load_error() is not None
     return {
-        "status": "degraded",
+        "status": "degraded" if failed else "loading",
+        "provider": "xtts_v2",
         "device": device,
         "whisper": WHISPER_MODEL,
-        "xtts_loaded": xtts_loaded,
-        "whisper_loaded": whisper_loaded,
+        "xtts_loaded": xtts_ready,
+        "whisper_loaded": whisper_ready,
         "detail": "; ".join(reasons),
     }, 503
 
@@ -125,6 +190,15 @@ def _synthesize(text, language="en"):
     if not text or not text.strip():
         raise HTTPException(status_code=400, detail="text must not be empty")
 
+    # `_bootstrap` loads XTTS first and Whisper second. Between the two, this
+    # request must get the designed fast 503 instead of taking
+    # `_inference_lock` and blocking on the aligner's load lock (which waits for
+    # a ~141 MB checkpoint on a cold volume).
+    if not is_loaded():
+        if load_error() is not None:
+            raise HTTPException(status_code=503, detail=f"whisper unavailable: {load_error()}")
+        raise HTTPException(status_code=503, detail="models are still loading")
+
     tts = get_tts()
     _ensure_output_dir()
 
@@ -142,7 +216,7 @@ def _synthesize(text, language="en"):
                 raise HTTPException(status_code=500, detail=f"synthesis failed: {exc}") from exc
 
             try:
-                words = align(audio_path)
+                words = align(audio_path, language=language or "en")
             except WhisperUnavailable as exc:
                 raise HTTPException(status_code=503, detail=f"whisper unavailable: {exc}") from exc
             except Exception as exc:
@@ -167,12 +241,11 @@ def _synthesize(text, language="en"):
 @app.on_event("startup")
 def warm_models():
     _ensure_output_dir()
+    # Still ahead of the bootstrap thread: stale scratch WAVs are swept at once.
     _sweep_stale_outputs()
-    try:
-        get_whisper()
-    except Exception as exc:
-        # Warn loudly but stay up: `/health` still answers and requests get 503.
-        print(f"whisper warm-up failed: {exc}", flush=True)
+    # Models load in the background so uvicorn starts listening (and `/health`
+    # answers 503 "loading") instead of blocking for the first-run download.
+    threading.Thread(target=_bootstrap, name="model-bootstrap", daemon=True).start()
 
 
 @app.get("/")

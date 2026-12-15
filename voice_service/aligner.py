@@ -1,4 +1,4 @@
-"""Word-level alignment for synthesized speech, using OpenAI Whisper.
+"""Word-level alignment for synthesized speech, using faster-whisper.
 
 The model is a lazily initialized module-level singleton: ``get_whisper()``
 loads it at most once per process (guarded by a lock) and later calls reuse
@@ -6,15 +6,23 @@ the cached instance, so a request with N dialogue lines never reloads it. A
 failed load is cached too, so it is attempted once rather than once per line.
 ``main.py`` calls ``get_whisper()`` from its startup handler to warm it before
 the first request.
+
+faster-whisper runs the same Whisper weights through CTranslate2 with int8
+quantization on the CPU. The checkpoint is fetched from the Hugging Face Hub
+into ``$HF_HOME`` (the ``tts-models`` volume, never the image), and it is about
+half the size of the equivalent ``openai-whisper`` ``.pt`` file.
 """
 
 import os
 import threading
 
-import torch
-import whisper
+from faster_whisper import WhisperModel
 
-WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "base")
+WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "base.en")
+
+# faster-whisper loads CTranslate2 checkpoints from the Hub, so a bare Whisper
+# name has to be mapped to its converted repo id.
+_HUB_PREFIX = "Systran/faster-whisper-"
 
 _whisper = None
 _whisper_error = None
@@ -25,9 +33,9 @@ class WhisperUnavailable(RuntimeError):
     """The Whisper model could not be loaded (missing weights, bad name, ...)."""
 
 
-def whisper_device():
-    """Run on the GPU when one is visible, otherwise on the CPU."""
-    return "cuda" if torch.cuda.is_available() else "cpu"
+def _repo_id(name):
+    """``base.en`` → ``Systran/faster-whisper-base.en``; a repo id passes through."""
+    return name if "/" in name else f"{_HUB_PREFIX}{name}"
 
 
 def is_loaded():
@@ -52,12 +60,15 @@ def get_whisper():
         # preloaded model exists to prevent, and it holds the inference lock.
         if _whisper_error is not None:
             raise WhisperUnavailable(_whisper_error)
-        device = whisper_device()
+        # One fixed configuration: the service is CPU-only, and int8 is what
+        # makes this faster and smaller than the torch CPU path.
+        device = "cpu"
+        repo_id = _repo_id(WHISPER_MODEL)
         try:
-            model = whisper.load_model(WHISPER_MODEL, device=device)
+            model = WhisperModel(repo_id, device=device, compute_type="int8")
         except Exception as exc:
             _whisper_error = (
-                f"could not load whisper model '{WHISPER_MODEL}' on {device}: {exc}"
+                f"could not load whisper model '{repo_id}' on {device}: {exc}"
             )
             raise WhisperUnavailable(_whisper_error) from exc
         _whisper = model
@@ -66,27 +77,35 @@ def get_whisper():
     return _whisper
 
 
-def align(audio_path):
+def align(audio_path, language=None):
     """Return clip-relative word timings for one audio file.
 
     ``[{"word": str, "start": float, "end": float}, ...]`` in seconds, relative
-    to the start of the clip. Empty words and words without timings are
-    dropped.
+    to the start of the clip. Empty words and words without usable timings are
+    dropped; ``word`` is stripped because the player renders it verbatim.
+
+    ``language`` is the language the clip was synthesized in (``"en"``,
+    ``"de"``, ...); ``main.py`` passes the request's language through so a
+    non-English line is transcribed by the same language. When it is omitted or
+    empty, Whisper auto-detects, which is what the pre-swap path did.
     """
     model = get_whisper()
-    result = model.transcribe(
+    # ``transcribe`` returns a lazy generator: the work happens while the
+    # segments are consumed, and the word list is only complete after the loop.
+    segments, _info = model.transcribe(
         str(audio_path),
+        language=language or None,
         word_timestamps=True,
-        fp16=torch.cuda.is_available(),
+        vad_filter=False,
     )
 
     words = []
-    for segment in result.get("segments") or []:
-        for word in segment.get("words") or []:
-            text = (word.get("word") or "").strip()
-            start = word.get("start")
-            end = word.get("end")
-            if not text or start is None or end is None:
+    for segment in segments:
+        for word in segment.words or []:
+            text = (word.word or "").strip()
+            start = word.start
+            end = word.end
+            if not text or start is None or end is None or end <= start:
                 continue
             words.append({"word": text, "start": float(start), "end": float(end)})
     return words
