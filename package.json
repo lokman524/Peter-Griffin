@@ -14,6 +14,8 @@
     "doctor": "node scripts/doctor.mjs",
     "smoke": "node scripts/smoke.mjs",
     "migrate": "node scripts/migrate.mjs",
+    "up": "node scripts/stack.mjs up",
+    "down": "node scripts/stack.mjs down",
     "deploy": "node scripts/deploy.mjs",
     "rollback": "node scripts/rollback.mjs"
   }

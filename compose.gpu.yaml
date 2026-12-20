@@ -1,0 +1,42 @@
+# NVIDIA GPU overlay for amd64 Linux/Windows hosts with Docker's nvidia
+# runtime. Never use this on macOS (Docker Desktop has no NVIDIA passthrough).
+#
+#   docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
+#
+# compose.yaml is the portable CPU stack. This overlay switches tts-api to the
+# CUDA image, adds the NVIDIA device reservation and lets TTS use the GPU when
+# present (`TTS_DEVICE=auto`). The models volume, ports and backend/frontend are
+# unchanged, so switching between CPU and CUDA does not re-download models.
+# `npm run deploy` / `npm run up` choose this overlay automatically when an
+# amd64 Docker engine advertises the nvidia runtime (or pass --gpu).
+services:
+  tts-api:
+    image: petergriffin/tts-api:local-cuda
+    build:
+      context: ./voice_service
+      dockerfile: Dockerfile
+      args:
+        TORCH_FLAVOR: cuda
+    environment:
+      # `auto` uses CUDA when torch sees the reserved GPU below and falls back
+      # to CPU when it does not; /health reports the device actually in use.
+      - TTS_DEVICE=auto
+    # Reserve the host NVIDIA GPU for XTTS (Docker's nvidia runtime passes the
+    # device and driver through). Whisper stays on CPU (WHISPER_DEVICE default).
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  backend:
+    environment:
+      # Keep the GPU mode's browser-facing stream deadline at 10 minutes even
+      # though the base CPU stack raises it to 45 minutes.
+      - STREAM_ASYNC_TIMEOUT_MS=${STREAM_ASYNC_TIMEOUT_MS:-600000}
+      # CUDA XTTS makes the shorter 300 s defaults safe again; explicit .env
+      # values still win. CPU hosts keep the longer compose.yaml defaults.
+      - VOICE_READ_TIMEOUT_MS=${VOICE_READ_TIMEOUT_MS:-300000}
+      - EXPORT_READ_TIMEOUT_MS=${EXPORT_READ_TIMEOUT_MS:-300000}

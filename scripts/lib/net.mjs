@@ -27,13 +27,21 @@ export async function httpBody(url, timeoutMs = 5000) {
   }
 }
 
-export async function waitFor(check, { timeoutMs = 300000, intervalMs = 3000, label = "condition" } = {}) {
+export async function waitFor(
+  check,
+  { timeoutMs = 300000, intervalMs = 3000, label = "condition", onWait } = {},
+) {
   const deadline = Date.now() + timeoutMs;
   let last = "";
+  let lastNotified = "";
   while (Date.now() < deadline) {
     const result = await check();
-    if (result.ok) return result;
+    if (result.ok || result.fatal) return result;
     last = result.detail || result.error || "";
+    if (onWait && last !== lastNotified) {
+      onWait(last, Math.max(0, deadline - Date.now()));
+      lastNotified = last;
+    }
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
   return { ok: false, detail: `${label} not ready after ${Math.round(timeoutMs / 1000)}s (${last})` };

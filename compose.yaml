@@ -1,13 +1,16 @@
-version: '3.8'
-
 services:
   tts-api:
-    # `image:` + `build:` is what makes `up -d` reuse the existing image instead
-    # of rebuilding; rebuilds stay explicit (`--build`, or `npm run deploy`).
-    image: petergriffin/tts-api:local
+    # Portable CPU stack: works on macOS (ARM64/AMD64), Windows and Linux
+    # without an NVIDIA GPU. compose.gpu.yaml overrides this service with the
+    # CUDA image and NVIDIA device reservation on amd64 hosts that have the
+    # nvidia runtime. `image:` + `build:` keeps `up -d` from rebuilding; rebuilds
+    # stay explicit (`--build`, or `npm run deploy`).
+    image: petergriffin/tts-api:local-cpu
     build:
       context: ./voice_service
       dockerfile: Dockerfile
+      args:
+        TORCH_FLAVOR: cpu
     ports:
       - "8000:8000"
     volumes:
@@ -35,28 +38,20 @@ services:
       # set here so the model is visible in compose and a `tiny.en` experiment is
       # a one-line edit.
       - WHISPER_MODEL=base.en
-      # `auto` uses CUDA when torch sees the reserved GPU below and falls back
-      # to CPU when it does not; `/health` reports the device actually in use.
-      - TTS_DEVICE=auto
-    # Reserve the host NVIDIA GPU for XTTS (Docker's nvidia runtime passes the
-    # device and driver through). Whisper stays on CPU (WHISPER_DEVICE default).
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
+      # CPU synthesis is slower and the base stack is the portable CPU build;
+      # /health reports the device actually in use. /health and npm run deploy
+      # report "loading" while the first model download completes.
+      - TTS_DEVICE=cpu
     # A crashed uvicorn or a host reboot must not leave TTS silently dead.
     restart: unless-stopped
-    # Stdlib-only probe: T1 removed `curl` from the image. `start_period: 600s`
-    # keeps a many-minute first download "starting", not "unhealthy".
+    # Stdlib-only probe: the image has no curl. `start_period: 900s` keeps a
+    # slow first download/load on CPU "starting", not "unhealthy".
     healthcheck:
       test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 600s
+      start_period: 900s
 
   backend:
     build:
@@ -68,12 +63,16 @@ services:
       - GITHUB_TOKEN=${GITHUB_TOKEN}
       - VOICE_URL=http://tts-api:8000
       - VOICE_STORAGE=/app/voice_storage
-      # 300 s default read timeout so a CPU-fallback /synthesize_batch of ~17
-      # lines (~10 s each) is not cut off; override in .env for longer reels.
+      # Browser-facing streaming deadline (Spring MVC async timeout). A CPU
+      # reel can take 20-30+ minutes; the GPU overlay restores 600000 ms.
+      - STREAM_ASYNC_TIMEOUT_MS=${STREAM_ASYNC_TIMEOUT_MS:-2700000}
+      # 1800 s default read timeout for the portable CPU build, so a full reel
+      # (~15-30 s per line on a slower CPU) is not cut off. The GPU overlay
+      # restores the 300 s CUDA default; override in .env for even longer reels.
       - VOICE_CONNECT_TIMEOUT_MS=${VOICE_CONNECT_TIMEOUT_MS:-5000}
-      - VOICE_READ_TIMEOUT_MS=${VOICE_READ_TIMEOUT_MS:-300000}
-      # Dedicated read timeout for the TTS /render_reel MP4 export call.
-      - EXPORT_READ_TIMEOUT_MS=${EXPORT_READ_TIMEOUT_MS:-300000}
+      - VOICE_READ_TIMEOUT_MS=${VOICE_READ_TIMEOUT_MS:-1800000}
+      # Dedicated read timeout for the TTS /render_reel MP4 export call (CPU).
+      - EXPORT_READ_TIMEOUT_MS=${EXPORT_READ_TIMEOUT_MS:-1200000}
       # LLM provider selection (default OpenCode Go). Aliases: openai-compatible,
       # claude, google, azure. Only the active provider's key is required.
       - LLM_PROVIDER=${LLM_PROVIDER:-opencode}

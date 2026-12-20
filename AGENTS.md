@@ -8,26 +8,30 @@ word-level subtitle timings, and a playable video reel.
 - `frontend/` — React 19 + Vite 6, **JavaScript (JSX)**, no TypeScript
 - `backend/backend/` — Spring Boot 3.4, Java **17** toolchain, Gradle 8.13 wrapper
 - `voice_service/` — FastAPI + Coqui XTTS v2, Python 3.11 (in Docker)
-- `compose.yaml` — wires `web` (3000) → `backend` (8080) → `tts-api` (8000)
+- `compose.yaml` — portable CPU base, wires `web` (3000) → `backend` (8080) → `tts-api` (8000)
+- `compose.gpu.yaml` — NVIDIA/AMD64 CUDA overlay for `tts-api` (same services, ports, volumes)
 
 ## Commands
 
 - install: `npm run setup` (frontend deps only; Java/Python run in Docker or via local toolchains)
-- dev: `npm run dev` — Vite on 5173, **dev only**; full stack: `docker compose up` serves
-  the app at `http://localhost:3000` (nginx `web` service, `/api` proxied to 8080)
-- stack: `docker compose up -d` reuses the built `petergriffin/tts-api:local` image (no
-  rebuild); the first run downloads XTTS + Whisper (~2 GB) into the `tts-models` volume,
-  later starts reuse it (`/health` answers 503 `loading` until both models are ready)
+- dev: `npm run dev` — Vite on 5173, **dev only**; full stack serves the app at
+  `http://localhost:3000` (`web` nginx proxies `/api` to backend 8080)
+- stack: `npm run deploy` builds all images and starts the right mode (auto: CUDA on
+  NVIDIA/AMD64, portable CPU on macOS/everything else; `--cpu`/`--gpu` override) then
+  health-probes; `npm run up` / `npm run down` are the daily start/stop. Raw CPU:
+  `docker compose up -d --build`; raw CUDA: add `-f compose.gpu.yaml`. The first run
+  downloads XTTS + Whisper (~2 GB) into `tts-models`; later starts reuse it (`/health`
+  answers 503 `loading` until both models are ready; Macs run CPU-only)
 - check: `npm run check` — frontend lint+build (Linux-safe), backend tests (fails if 0
   execute), python syntax (`compileall voice_service`)
 - ci: push any branch — `.github/workflows/ci.yml` runs `check` + `docker`
 - doctor: `npm run doctor` — repo consistency and toolchain checks
 - smoke: `npm run smoke` — probe 8080/8000 on a running stack
 - migrate: `npm run migrate` — **none**, this stack has no database
-- deploy: `npm run deploy` — `docker compose up -d --build` + health probe
+- deploy: `npm run deploy` — mode-aware `up -d --build` + health probe (15 min max)
 - rollback: `npm run rollback -- --yes` — redeploy the previous recorded commit
-- destructive: `docker compose down -v` (drops the `tts-models` volume → ~2 GB model
-  re-download), `git reset --hard`, `git clean`, deleting `voice_storage/`
+- destructive: `npm run down -- -v` / `docker compose down -v` (drops the `tts-models`
+  volume → ~2 GB model re-download), `git reset --hard`, `git clean`, deleting `voice_storage/`
 
 ## Map
 

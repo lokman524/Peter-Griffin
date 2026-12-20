@@ -83,9 +83,10 @@ the React frontend renders with synced subtitles.
       `VOICE_STORAGE/{uuid}.wav`, and its `words` mapped into the reel's
       `WordSeqence` — the TTS service owns alignment, the backend does not align
       anything. Blank lines carry no audio; `*` becomes a pause. The batch POST
-      uses `app.api.voice-read-timeout-ms` (default **300000 ms**) so a
-      CPU-fallback batch of ~17 lines (~10 s/line) finishes as one request;
-      `VOICE_READ_TIMEOUT_MS`/`VOICE_CONNECT_TIMEOUT_MS` override it.
+      uses `app.api.voice-read-timeout-ms` (code default **300000 ms**; the CPU
+      compose stack raises it to **1800000 ms**, CUDA overlay keeps 300000 ms) so
+      a slow CPU batch finishes as one request; `VOICE_READ_TIMEOUT_MS` /
+      `VOICE_CONNECT_TIMEOUT_MS` override it.
    4. `ReelService` parses only PETER/STEWIE speaker prefixes (`PETER`,
       `STEWIE`, `PETER GRIFFIN`, `STEWIE GRIFFIN`, case-insensitive) and strips
       them before TTS; an unknown speaker label is kept in the text and falls
@@ -163,20 +164,42 @@ the React frontend renders with synced subtitles.
   or `down` + `up -d` logs no download and is healthy in ≈15–30 s (recent CUDA
   restart: `xtts: ready on cuda in 12.8s`, Whisper loaded ~0.6 s later,
   `/health` 200 ~2 s after that).
-- **GPU/CUDA and CPU fallback.** The image ships CUDA-enabled
-  `torch==2.8.0+cu128` / `torchaudio==2.8.0+cu128` with nvidia runtime wheels;
-  `compose.yaml` reserves one NVIDIA GPU for `tts-api`
-  (`deploy.resources.reservations.devices`) and sets `TTS_DEVICE=auto`.
-  `_resolve_device()` uses CUDA when torch can initialise a device and falls
-  back to CPU otherwise; `/health` reports the actual `device`, and an explicit
-  `TTS_DEVICE=cuda` that cannot initialise fails into `degraded` instead of
-  silently downgrading. `TTS_DEVICE=cpu` forces CPU. `WHISPER_DEVICE` defaults
-  to `cpu` (`compute_type="int8"`; `cuda` opts into CTranslate2 `float16` and
-  its own CUDA/cuDNN requirements) so Whisper stays off the GPU and XTTS keeps
-  the card. Hosts without the nvidia runtime use the CPU overlay
-  `docker compose -f compose.yaml -f compose.cpu.yaml up -d --build`, which
-  removes the GPU reservation and sets `TTS_DEVICE=cpu` while reusing the same
-  image and `tts-models` volume.
+- **GPU/CUDA and CPU image flavours.** `voice_service/Dockerfile` takes
+  `TORCH_FLAVOR=cpu|cuda`. The CPU flavour installs
+  `torch==2.8.0+cpu` / `torchaudio==2.8.0+cpu` from the PyTorch CPU index, has no
+  nvidia wheels and builds for `linux/amd64` and `linux/arm64`. The CUDA flavour
+  installs the existing `torch==2.8.0+cu128` / `torchaudio==2.8.0+cu128` plus
+  nvidia runtime wheels and intentionally fails early unless the target is
+  `linux/amd64` (PyTorch publishes no ARM64 CUDA wheels). The wheelhouse checks
+  reject the wrong torch flavour, missing nvidia wheels for CUDA, and any
+  nvidia wheels in the CPU image.
+  - `compose.yaml` is the portable **CPU** stack: image
+    `petergriffin/tts-api:local-cpu`, `TORCH_FLAVOR=cpu`, no GPU reservation,
+    `TTS_DEVICE=cpu`, backend defaults 2700 s browser stream (Spring async) / 1800 s voice / 1200 s export. It works on
+    macOS (Docker Desktop's Linux VM has no NVIDIA passthrough), Windows and
+    Linux, and builds natively on Apple Silicon (no `platform`/amd64 emulation).
+  - `compose.gpu.yaml` is the NVIDIA overlay: image
+    `petergriffin/tts-api:local-cuda`, `TORCH_FLAVOR=cuda`, reserves one NVIDIA
+    GPU (`deploy.resources.reservations.devices`), sets `TTS_DEVICE=auto`, and
+    restores backend defaults 600 s browser stream / 300 s voice / 300 s export. Both stacks share
+    ports, `.env` and the `tts-models` volume, so switching modes does not
+    re-download models.
+  - `frontend/nginx.conf` sets `proxy_read_timeout`/`proxy_send_timeout` to
+    2700 s as a transport ceiling above the maximum CPU backend limit. GPU
+    streams still end at 600 s because Spring's mode-specific async timeout is
+    the effective browser-facing limit.
+  - `_resolve_device()` uses CUDA when torch can initialise a device and falls
+    back to CPU otherwise; `/health` reports the actual `device`, and an explicit
+    `TTS_DEVICE=cuda` that cannot initialise fails into `degraded` instead of
+    silently downgrading. `TTS_DEVICE=cpu` forces CPU. `WHISPER_DEVICE` defaults
+    to `cpu` (`compute_type="int8"`; `cuda` opts into CTranslate2 `float16` and
+    its own CUDA/cuDNN requirements) so Whisper stays off the GPU and XTTS keeps
+    the card.
+  - `scripts/lib/stack.mjs` selects the configuration: `--gpu`/`--cpu` override;
+    otherwise AMD64 + an `nvidia` Docker runtime selects CUDA, and everything
+    else (including every Mac) selects CPU. `npm run deploy` / `up` / `down` /
+    `rollback` use it; raw `docker compose -f compose.yaml` is always CPU and
+    raw CUDA adds `-f compose.gpu.yaml`.
 - **Persistent synthesis cache.** `SYNTH_CACHE_DIR` (default
   `/models/cache/synth`, compose sets the same, inside the `tts-models` volume)
   stores one `{sha256}.json` per voiced line with base64 WAV, duration and word
@@ -221,12 +244,19 @@ the React frontend renders with synced subtitles.
   the identical cached repeat returned segment 0 at 55 ms and all 5 by 73 ms.
   Through the backend `:3000` stream, OpenCode dialogue took 21.4 s, the first
   segment followed 1.46 s later (2.9 s after dialogues), and 3 segments + `done`
-  completed in order at 25.2 s. CPU fallback costs ~10 s/line (~17 lines ≈170 s),
-  which is why the backend voice read timeout is 300 s.
-- The image is `petergriffin/tts-api:local`, ≈12.7 GB on disk with the CUDA
-  torch/torchaudio and nvidia runtime libraries (`docker image inspect .Size` =
-  12,720,335,757 B), with no model weights in it; the previous CPU-only image
-  was ≈3.0 GB.
+  completed in order at 25.2 s. CPU fallback costs ~10 s/line (~17 lines ≈170 s);
+  the CUDA overlay keeps the 300 s voice timeout, while the portable CPU stack
+  defaults to 1800 s because a Mac/CPU Docker VM measured about 25 s per 2.3 s
+  line. A 10-segment Mac stream took ~10 minutes and was cut off by the old
+  fixed 10-minute Spring async timeout (`AsyncRequestTimeoutException` logged
+  after the response was committed), which is why the browser stream now gets
+  2700 s on CPU only while CUDA keeps 600 s.
+- The CUDA image is `petergriffin/tts-api:local-cuda`, ≈12.7 GB on disk with the
+  CUDA torch/torchaudio and nvidia runtime libraries (`docker image inspect .Size`
+  = 12,720,335,757 B on the reference host), with no model weights in it. The
+  CPU image is `petergriffin/tts-api:local-cpu`: no nvidia libraries, much
+  smaller, and built natively for the host architecture (arm64 on Apple
+  Silicon). Exact image size depends on architecture.
 
 ## Key files
 
@@ -244,7 +274,7 @@ the React frontend renders with synced subtitles.
 | UI components | `frontend/src/components/` (`InputForm`, `Loading`, `ReelPlayer`) |
 | Playback + word highlight | `frontend/src/components/ReelPlayer.jsx` |
 | Prod web serving | `frontend/nginx.conf`, `frontend/Dockerfile` |
-| Container wiring | `compose.yaml`, `compose.cpu.yaml`, `backend/backend/Dockerfile`, `voice_service/Dockerfile` |
+| Container wiring | `compose.yaml`, `compose.gpu.yaml`, `scripts/lib/stack.mjs`, `backend/backend/Dockerfile`, `voice_service/Dockerfile` |
 
 ## Data model
 
@@ -274,13 +304,15 @@ No database. In-memory/on-disk only:
 |---|---|
 | `npm run setup` | install frontend dependencies |
 | `npm run dev` | Vite dev server on 5173 (dev only) |
-| `docker compose up -d` | `web` (3000) + backend (8080) + TTS API (8000); reuses the built images (no rebuild — `--build`/`npm run deploy` rebuild) |
-| `docker compose -f compose.yaml -f compose.cpu.yaml up -d --build` | CPU-only host override: same stack with the GPU reservation removed and `TTS_DEVICE=cpu` |
+| `npm run up` | portable CPU `docker compose ... up -d` by default; auto-selects CUDA on AMD64+NVIDIA (or `-- --cpu` / `-- --gpu`); reuses built images (no rebuild) |
+| `npm run down` | stop the stack without removing `tts-models` (extra args pass through, e.g. `-- -v` is destructive) |
+| `npm run deploy` | build + start the auto-selected mode (`up -d --build`), wait up to 15 min for backend/TTS health (reports `loading` while models download), record commit |
+| `npm run rollback -- --yes` | redeploy the previously recorded commit, using that commit's legacy compose files when needed |
+| `docker compose up -d --build` | raw portable CPU stack (macOS/Windows/Linux); rebuilds and starts `web`, `backend`, `tts-api` |
+| `docker compose -f compose.yaml -f compose.gpu.yaml up -d --build` | raw NVIDIA/CUDA stack (AMD64 + nvidia runtime) |
 | `npm run check` | frontend lint+build (Linux-safe), backend tests (fails if 0 execute), python syntax (`compileall voice_service`) |
-| `npm run doctor` | consistency and toolchain checks |
+| `npm run doctor` | consistency, toolchain, and selected stack mode (`CPU`/`CUDA`) checks |
 | `npm run smoke` | probe ports 8080 and 8000 |
-| `npm run deploy` | rebuild and restart the compose stack, then probe |
-| `npm run rollback -- --yes` | redeploy the previously recorded commit |
 
 ## Environment
 
@@ -312,10 +344,12 @@ No database. In-memory/on-disk only:
 | `VOICE_URL` | TTS base URL (`http://tts-api:8000` in compose) | yes |
 | `VOICE_STORAGE` | directory the backend writes/reads generated WAV files in | yes |
 | `VOICE_CONNECT_TIMEOUT_MS` | backend TTS connect timeout in ms (default `5000`) | no |
-| `VOICE_READ_TIMEOUT_MS` | backend TTS read timeout in ms (default `300000`, covers one CPU-fallback `/synthesize_batch`) | no |
+| `STREAM_ASYNC_TIMEOUT_MS` | browser-facing `/generate_reel/stream` deadline (Spring `spring.mvc.async.request-timeout`); code default `600000`, CPU compose default `2700000`, CUDA overlay default `600000`; explicit value wins | no |
+| `VOICE_READ_TIMEOUT_MS` | backend TTS read timeout in ms; compose CPU default `1800000`, CUDA overlay default `300000` (covers one `/synthesize_batch`); explicit value wins in either mode | no |
+| `EXPORT_READ_TIMEOUT_MS` | backend `/render_reel` read timeout in ms; compose CPU default `1200000`, CUDA overlay default `300000`; explicit value wins | no |
 | `WHISPER_MODEL` | alignment checkpoint for faster-whisper; compose sets `base.en` → `Systran/faster-whisper-base.en`, a value with `/` is an explicit HF repo id; part of the synth cache key | compose sets it |
 | `WHISPER_DEVICE` | faster-whisper device; default `cpu` (`int8`), `cuda` opts into CTranslate2 `float16` | no |
-| `TTS_DEVICE` | XTTS device request: `auto` (default, CUDA when available else CPU), `cuda` (fail loud if unavailable), `cpu`; `compose.cpu.yaml` sets `cpu` | compose sets `auto` |
+| `TTS_DEVICE` | XTTS device request: `auto` (CUDA when available, else CPU; fails loud if explicitly `cuda` and unavailable), `cpu`; base compose sets `cpu`, CUDA overlay sets `auto` | compose sets `cpu`, overlay sets `auto` |
 | `SYNTH_CACHE_DIR` | persistent synth cache dir; default and compose `/models/cache/synth` (in `tts-models` volume) | compose sets it |
 | `TTS_HOME` | Coqui model dir; compose sets `/models` (XTTS v2 lands in `/models/tts/…`) | compose sets it |
 | `HF_HOME` | Hub cache; compose sets `/models/hf` (faster-whisper checkpoint) | compose sets it |
@@ -328,8 +362,9 @@ No database. In-memory/on-disk only:
 
 | Target | How |
 |---|---|
-| Local / single host | `docker compose up -d --build` ⇒ `http://localhost:3000` (single origin: nginx serves the UI and proxies `/api`; backend 8080 and TTS 8000 stay published for debugging) — see `docs/RELEASE.md` |
-| Local / single host without NVIDIA runtime | `docker compose -f compose.yaml -f compose.cpu.yaml up -d --build` ⇒ same URLs, CPU synthesis (`TTS_DEVICE=cpu`), no GPU device request |
+| Local / single host (macOS, Windows, Linux) | `npm run deploy` ⇒ `http://localhost:3000`. Auto-selects CPU on macOS/everything without NVIDIA and CUDA on AMD64 hosts whose Docker engine advertises the `nvidia` runtime (`-- --cpu` / `-- --gpu` override) — see `docs/RELEASE.md` |
+| Raw portable CPU host | `docker compose up -d --build` ⇒ same URLs, native CPU image `local-cpu`, no GPU device request |
+| Raw NVIDIA/AMD64 host | `docker compose -f compose.yaml -f compose.gpu.yaml up -d --build` ⇒ same URLs, CUDA image `local-cuda`, `driver: nvidia` |
 | Hosted | not configured yet |
 
 ## Gotchas
@@ -363,26 +398,51 @@ No database. In-memory/on-disk only:
   `peter-griffin_tts-models`). That first start takes ≈2.5 min (`xtts: ready in
   148.3s` plus the Whisper fetch) and `/health` answers 503 `loading` in
   milliseconds meanwhile; later starts download nothing and are healthy in ≈15–30 s.
-- **Default `compose.yaml` requires the NVIDIA container runtime** for the
-  `tts-api` GPU reservation even though `TTS_DEVICE=auto` supports CPU. On a host
-  without the nvidia runtime use `compose.cpu.yaml`
-  (`docker compose -f compose.yaml -f compose.cpu.yaml ...`): it removes the GPU
-  device request and sets `TTS_DEVICE=cpu`. `docker compose config` shows
-  `driver: nvidia` under reservations; adding `-f compose.cpu.yaml` leaves no
-  `devices` entry.
-- **The backend voice read timeout is 300 s** (`app.api.voice-read-timeout-ms`),
-  because `createReel` posts the whole reel to `/synthesize_batch` in one request
-  and CPU fallback costs ~10 s per line. Raise `VOICE_READ_TIMEOUT_MS` if a reel
-  can exceed ~30 CPU lines; the stream path reads NDJSON incrementally but shares
-  the same per-read socket timeout.
+- **`compose.yaml` is CPU; NVIDIA support is the `compose.gpu.yaml` overlay.**
+  The base stack has no `deploy` GPU reservation and sets `TTS_DEVICE=cpu`;
+  `docker compose config` therefore has no `devices` entry. Adding
+  `-f compose.gpu.yaml` adds `driver: nvidia` and flips the image/build arg to
+  CUDA. `npm run deploy` / `up` / `down` / `rollback` select this automatically
+  (AMD64 + nvidia runtime → CUDA, everything else → CPU; `--cpu`/`--gpu` force).
+  Plain `docker compose up` on an NVIDIA host now runs CPU unless the overlay is
+  added; that is the portability tradeoff.
+- **macOS runs a native CPU image.** Docker Desktop for Mac (Apple Silicon or
+  Intel) cannot pass an NVIDIA GPU into Linux containers, and PyTorch has no
+  CUDA wheels for Linux ARM64. `TORCH_FLAVOR=cuda` fails the build early with an
+  architecture error; the default `TORCH_FLAVOR=cpu` installs `+cpu` wheels and
+  works on arm64/amd64. CPU synthesis is much slower than the CUDA host; the CPU
+  stack's 2700 s stream / 1800 s voice / 1200 s export defaults and 15-minute
+  deploy health wait cover first model loading and long reels (which can take
+  minutes on a Mac). `--gpu` on a Mac/ARM engine is rejected before Compose
+  runs. The `compose.cpu.yaml` file was retired (rollback still recognises it in
+  old commits).
+- **Browser-facing stream timeout and backend/nginx defaults differ by stack.**
+  Spring reads `spring.mvc.async.request-timeout=${STREAM_ASYNC_TIMEOUT_MS:600000}`.
+  `compose.yaml` sets `STREAM_ASYNC_TIMEOUT_MS=2700000` (45 min) for CPU;
+  `compose.gpu.yaml` restores `600000` (10 min) so GPU behaviour is unchanged.
+  nginx's `proxy_read_timeout`/`proxy_send_timeout` are 2700 s ceilings for the
+  longest CPU wait; they are not the effective GPU limit because the backend
+  closes at 600 s. A request that hits the Spring async timeout after headers
+  are committed produces `AsyncRequestTimeoutException`, ends HTTP 200 without
+  a `done` event, and the UI reports how many segments streamed.
+- **Backend voice/export timeouts also differ by stack.** Code defaults are
+  300 s (`app.api.voice-read-timeout-ms`) and 300 s export; `compose.yaml` sets
+  `1800000`/`1200000` ms for CPU hosts and `compose.gpu.yaml` restores
+  `300000`/`300000` ms for CUDA. `createReel` posts the whole reel to
+  `/synthesize_batch` in one request, so a slow CPU reel can take minutes.
+  Explicit `STREAM_ASYNC_TIMEOUT_MS`, `VOICE_READ_TIMEOUT_MS`, and
+  `EXPORT_READ_TIMEOUT_MS` in `.env` always win.
 - **`docker compose up -d` does not rebuild.** Compose builds only when the image
-  named by `image:` (`petergriffin/tts-api:local`) is absent; rebuilds stay
-  explicit (`docker compose up -d --build`, or `npm run deploy`). A cached
-  `up -d` finishes in ≈1 s (a machine that has never built the backend still
-  builds that one image once, which is pre-existing compose behaviour).
-- **`docker compose down -v` is destructive**: it deletes the `tts-models`
-  volume, so the next start is a first run again (~2 GB re-download). Use plain
-  `docker compose down` for daily stops.
+  named by `image:` is absent. Rebuilds stay explicit (`docker compose ... up -d
+  --build`, or `npm run deploy`, which always passes `--build`). CPU and CUDA use
+  separate tags (`petergriffin/tts-api:local-cpu` / `:local-cuda`) so switching
+  modes never reuses the wrong image; both share the `tts-models` volume. A
+  cached `up -d` is fast; `npm run deploy` reports `WAIT tts-api health — loading
+  models` rather than looking hung while a first download completes.
+- **`docker compose down -v` / `npm run down -- -v` is destructive**: it deletes
+  the `tts-models` volume, so the next start is a first run again (~2 GB
+  re-download). Use plain `npm run down` (or `docker compose down`) for daily
+  stops.
 - **`DialogueService` never logs the token, session, or prompt content.**
   OpenAI-compatible payloads are two messages (`system` = `promptSettings`, then
   `user` = `promptContent`), without the old duplicated `role` key. Exception text

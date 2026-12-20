@@ -8,6 +8,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { exec, repoRoot, detectJava } from "./lib/run.mjs";
+import { inspectDocker, selectMode } from "./lib/stack.mjs";
 
 const findings = [];
 const pass = (name) => findings.push({ level: "pass", name });
@@ -28,11 +29,11 @@ for (const file of [
   "AGENTS.md",
   "docs/PROJECT_MAP.md",
   "docs/RELEASE.md",
-  "docs/specs/README.md",
-  "docs/specs/_template/tasks.md",
   "README.md",
   ".env.example",
   ".gitignore",
+  "compose.yaml",
+  "compose.gpu.yaml",
 ]) {
   exists(file) ? pass(`file ${file}`) : fail(`file ${file}`, "missing");
 }
@@ -42,7 +43,7 @@ const pkg = readJson("package.json");
 if (!pkg) {
   fail("package.json", "missing or invalid JSON");
 } else {
-  for (const script of ["setup", "check", "doctor", "smoke", "deploy", "rollback"]) {
+  for (const script of ["setup", "check", "doctor", "smoke", "deploy", "rollback", "up", "down"]) {
     pkg.scripts?.[script] ? pass(`script ${script}`) : fail(`script ${script}`, "not defined in package.json");
   }
   if (pkg.engines?.node) pass("engines.node");
@@ -82,7 +83,22 @@ else if (java.major < 17) warn("JDK 17 for backend", "found Java " + java.major 
 else pass("JDK 17 for backend (Java " + java.major + ")");
 
 const docker = exec("docker", ["--version"], { capture: true });
-docker.ok ? pass("docker available") : warn("docker available", "docker not on PATH; compose deploy/smoke unavailable");
+if (!docker.ok) {
+  warn("docker available", "docker not on PATH; compose deploy/smoke unavailable");
+} else {
+  pass("docker available");
+  const info = inspectDocker();
+  if (!info.ok) {
+    warn("docker engine reachable", `${info.error} — start Docker Desktop for deploy/up`);
+  } else {
+    pass("docker engine", `${info.ostype}/${info.architecture}`);
+    const selection = selectMode({ info });
+    pass(
+      "stack mode",
+      `${selection.mode === "cuda" ? "CUDA (NVIDIA)" : "CPU (portable)"} — ${selection.reason}`,
+    );
+  }
+}
 
 exists("frontend/node_modules") ? pass("frontend deps installed") : warn("frontend deps installed", "run `npm run setup`");
 
